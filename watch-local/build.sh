@@ -22,5 +22,5 @@ fi
 "$BT/aapt" package -f -M "$BUILD/AndroidManifest.xml" -S "$ROOT/res" -I "$AJAR" -F "$BUILD/base.apk"
 (cd "$BUILD/dex" && "$BT/aapt" add "$BUILD/base.apk" classes.dex)
 "$BT/zipalign" -f 4 "$BUILD/base.apk" "$BUILD/aligned.apk"
-java -cp "$BT/lib/apksigner.jar" com.android.apksigner.ApkSignerTool sign --ks "$KEYSTORE" --ks-pass pass:android --ks-key-alias androiddebugkey --out "$ROOT/WatchLocalVoice-0.5.apk" "$BUILD/aligned.apk"
-java -cp "$BT/lib/apksigner.jar" com.android.apksigner.ApkSignerTool verify "$ROOT/WatchLocalVoice-0.5.apk"
+java -cp "$BT/lib/apksigner.jar" com.android.apksigner.ApkSignerTool sign --ks "$KEYSTORE" --ks-pass pass:android --ks-key-alias androiddebugkey --out "$ROOT/WatchLocalVoice-0.6.apk" "$BUILD/aligned.apk"
+java -cp "$BT/lib/apksigner.jar" com.android.apksigner.ApkSignerTool verify "$ROOT/WatchLocalVoice-0.6.apk"

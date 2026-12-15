@@ -115,7 +115,12 @@ public final class AmapTransitChecks {
         check(structured != null && structured.optString("station").equals("公园站"), "结构站名使用下车站而非下一站");
         check(structured.optString("next").equals("下一站 文化站"), "下一站单独保留");
         FluidTemplateSpec structuredSpec = FluidTemplateRouter.buildStructuredTransit(trip, null);
-        check(structuredSpec != null && structuredSpec.legacyB1.equals("公园站"), "手表主标题使用明确下车站");
+        check(structuredSpec != null && structuredSpec.legacyB1.equals("3站后下车"), "手表主标题突出当前动作");
+        check(structuredSpec.legacyC1.equals("公园站下车"),"下车站独立明确显示");
+        check(structuredSpec.legacyC2.startsWith("公园站下车\n"),"收起原生C2栏仍保留关键站名");
+        android.os.Bundle summary=FluidCardPayload.build(AmapRouteSource.AMAP_PACKAGE,trip.title,trip.body,structuredSpec,123,0);
+        check(summary.getString("sbn_title").equals("3站后下车"),"收起通知与展开卡片的当前动作一致");
+        check(summary.getString("sbn_text").startsWith("公园站下车\n下一站 文化站"),"收起通知区分下车站与下一站");
         String[] scenes = {"步行至文化站", "等待地铁", "等待公交", "今日停运", "多条线路可乘", "乘坐7号线",
                 "前方换乘", "即将到站(B口)出站", "步行换乘", "同站换乘", "B口出站", "已到达目的地"};
         for (String title : scenes) check(s.accept(103, wrap(card(title)), 20).title.equals(title), "场景指令：" + title);

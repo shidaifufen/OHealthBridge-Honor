@@ -35,6 +35,7 @@ final class AmapSceneSource {
     private static final AmapTransitSession transit = new AmapTransitSession();
     private static Handler transitWorker;
     private static boolean tickScheduled;
+    private static final java.util.Set<Integer> pendingStarts=new java.util.HashSet<>();
 
     private static synchronized Handler worker() {
         if (transitWorker == null) {
@@ -126,6 +127,7 @@ final class AmapSceneSource {
                     return PROCEED;
                 }
                 try {
+                    if("bizBeginWithData".equals(method))synchronized(AmapSceneSource.class){pendingStarts.add(type);}
                     if (type == TRANSIT || (type == DRIVE_GLASS && !"bizEnd".equals(method))) {
                         String payload = "sendLockScreenMessage".equals(method) ? (String) chain.getArg(2)
                                 : "bizEnd".equals(method) || "sendNotify".equals(method) ? null : (String) chain.getArg(1);
@@ -189,6 +191,7 @@ final class AmapSceneSource {
         transitActive = true;
     }
     private static synchronized void beginTransitPage(Object page) {
+        pendingStarts.add(TRANSIT);
         endedPages.removeIf(p->isTransitPage(p)&&!Boolean.TRUE.equals(Xp.callMethod(p,"hasDestroy")));
         if(page!=null)endedPages.remove(page);
         transitNavigationEnded=false;
@@ -202,6 +205,7 @@ final class AmapSceneSource {
             endedPages.removeIf(p->isTransitPage(p)&&!Boolean.TRUE.equals(Xp.callMethod(p,"hasDestroy")));
             endedPages.remove(page);
             if (page != transitNavigationPage.get() || transitNavigationEnded) {
+                pendingStarts.add(TRANSIT);
                 transitNavigationPage = new WeakReference<>(page);
                 transitNavigationEnded = false;
                 Xp.log(TAG, "transit_navigation_started");
@@ -294,9 +298,11 @@ final class AmapSceneSource {
             return;
         }
         trip.sourcePackage = context.getPackageName();
+        synchronized(AmapSceneSource.class){trip.started=!trip.end&&pendingStarts.remove(trip.type);if(trip.end)pendingStarts.remove(trip.type);}
         if (trip.type == TRANSIT) HonorTransitDisplay.update(context, trip);
         Intent event = new Intent(ACTION).setPackage(Config.TARGET_PKG)
                 .putExtra("type", trip.type).putExtra("end", trip.end)
+                .putExtra("started",trip.started)
                 .putExtra("title", trip.title).putExtra("body", trip.body)
                 .putExtra("meters", trip.meters).putExtra("seconds", trip.seconds)
                 .putExtra("percent", trip.percent)

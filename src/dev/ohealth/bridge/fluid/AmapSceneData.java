@@ -16,6 +16,7 @@ final class AmapSceneData {
     final int transitIndex;
     final String navigationMode;
     String transitPresentation = "";
+    boolean started;
     String sourcePackage = "com.autonavi.minimap";
 
     AmapSceneData(int type, boolean end, String title, String body, int meters, int seconds, int percent) {

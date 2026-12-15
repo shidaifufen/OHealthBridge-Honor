@@ -375,7 +375,7 @@ public class HookEntry extends XposedModule {
      */
     private void onAppReady() {
         if (Targets.appContext() != null) dev.ohealth.bridge.sleep.SleepSnoreBridge.install(this, Targets.appContext().getClassLoader());
-        if (isMainProcess()) dev.ohealth.bridge.scene.HonorSceneBridge.install(Targets.appContext());
+        // Local watch smart execution is handled by its native gesture settings; no phone SceneSense probe is needed.
         if (isMainProcess()) dev.ohealth.bridge.mijia.WatchMijiaBridge.checkProvider(Targets.appContext());
         if (isMainProcess() && Config.get().batteryReminder) {
             try {

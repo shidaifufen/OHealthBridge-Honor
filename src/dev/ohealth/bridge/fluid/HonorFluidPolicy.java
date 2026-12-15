@@ -16,6 +16,7 @@ final class HonorFluidPolicy {
     private volatile boolean enabled;
     private volatile boolean vibrateOnMajorUpdate;
     private volatile boolean navigationVibration;
+    private volatile String navigationStrength;
     private volatile Set<String> blocked;
 
     static synchronized HonorFluidPolicy get(Context ctx) {
@@ -28,6 +29,7 @@ final class HonorFluidPolicy {
         enabled = prefs.getBoolean("enabled", true);
         vibrateOnMajorUpdate = prefs.getBoolean("vibrate_on_major_update", true);
         navigationVibration = prefs.getBoolean("navigation_vibration", true);
+        navigationStrength = prefs.getString("navigation_strength","gentle");
         blocked = new HashSet<>(prefs.getStringSet("blocked", Collections.emptySet()));
         ctx.registerReceiver(new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent event) {
@@ -37,6 +39,7 @@ final class HonorFluidPolicy {
                 enabled = event.getBooleanExtra("enabled", true);
                 vibrateOnMajorUpdate = event.getBooleanExtra("vibrate_on_major_update", true);
                 navigationVibration = event.getBooleanExtra("navigation_vibration", true);
+                navigationStrength=event.getStringExtra("navigation_strength");if(!"strong".equals(navigationStrength))navigationStrength="gentle";
                 blocked = new HashSet<>(values);
                 Xp.log("OHealthBridge.Fluid", "Honor policy received enabled=" + enabled
                         + " vibrateOnMajorUpdate=" + vibrateOnMajorUpdate + " blocked=" + blocked.size());
@@ -47,6 +50,11 @@ final class HonorFluidPolicy {
     boolean enabled() { return enabled; }
     boolean vibrateOnMajorUpdate() { return vibrateOnMajorUpdate; }
     boolean navigationVibration() { return navigationVibration; }
+    String navigationStrength(){return navigationStrength;}
+    boolean setNavigationStrength(String strength){
+        if(!"gentle".equals(strength)&&!"strong".equals(strength))return false;
+        navigationStrength=strength;return save(enabled,blocked(),vibrateOnMajorUpdate,navigationVibration);
+    }
     boolean setNavigationVibration(boolean value) { return save(enabled, blocked(), vibrateOnMajorUpdate, value); }
     boolean selected(String pkg) { return !blocked.contains(pkg); }
     boolean allows(String pkg) { return enabled && selected(pkg); }
@@ -63,12 +71,13 @@ final class HonorFluidPolicy {
         for (String pkg : nextBlocked) if (!pkg.matches("[A-Za-z0-9_.]+")) return false;
         Set<String> copy = new HashSet<>(nextBlocked);
         if (!prefs.edit().putBoolean("enabled", nextEnabled).putBoolean("vibrate_on_major_update", nextVibrateOnMajorUpdate)
-                .putBoolean("navigation_vibration", nextNavigation).putStringSet("blocked", copy).commit()) return false;
+                .putBoolean("navigation_vibration", nextNavigation).putString("navigation_strength",navigationStrength).putStringSet("blocked", copy).commit()) return false;
         enabled = nextEnabled; vibrateOnMajorUpdate = nextVibrateOnMajorUpdate; navigationVibration = nextNavigation; blocked = copy;
         notifyListeners();
+        NavigationHapticBridge.settings(ctx);
         ctx.sendBroadcast(new Intent(ACTION).setPackage(HonorCapsuleSource.HEALTH)
                 .putExtra("enabled", enabled).putExtra("vibrate_on_major_update", vibrateOnMajorUpdate)
-                .putExtra("navigation_vibration", navigationVibration).putStringArrayListExtra("blocked", new ArrayList<>(copy)), null,
+                .putExtra("navigation_vibration", navigationVibration).putExtra("navigation_strength",navigationStrength).putStringArrayListExtra("blocked", new ArrayList<>(copy)), null,
                 BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
         return true;
     }

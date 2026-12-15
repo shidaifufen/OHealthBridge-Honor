@@ -12,6 +12,8 @@ import java.util.List;
  * 再由 {@link FluidCardPayload} 序列化为 OPPO 健康（6.9.40 & 6.11.10）的外部注入 Bundle。
  */
 final class FluidTemplateSpec {
+    String notificationTitle = "";
+    String notificationText = "";
 
     /** 场景标识（仅用于日志诊断）。 */
     final String sceneName;

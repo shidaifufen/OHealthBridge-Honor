@@ -77,6 +77,20 @@ public final class LocalDiagnosticsActivity extends Activity implements CameraBa
         stop.setOnClickListener(v -> stopPreview()); root.addView(stop);
         status = new TextView(this); root.addView(status); setContentView(root);
         show("尚未运行检查");
+        if(getIntent().getBooleanExtra("check_haptics",false)){
+            String strength=getIntent().getStringExtra("haptic_strength");
+            final String selected="strong".equals(strength)?"strong":"gentle";
+            String requested=getIntent().getStringExtra("haptic_event");
+            final String eventKind=requested!=null&&requested.matches("state|start|end|pause|resume|turn|near|off_route")?requested:"test";
+            new Thread(()->{try{
+                String event=new org.json.JSONObject().put("kind",eventKind).put("key","manual").put("at",System.currentTimeMillis())
+                    .put("enabled",true).put("active",!eventKind.equals("end")&&!eventKind.equals("test")).put("strength",selected).toString();
+                Bundle request=new Bundle();request.putString("query",event);
+                Bundle reply=getContentResolver().call(android.net.Uri.parse("content://dev.ohealth.bridge.watch.events"),"haptic",null,request);
+                show("手表试振 "+selected+" "+eventKind+"："+(reply==null?"无返回":"ok="+reply.getBoolean("ok")+" "+reply.getString("message",reply.getString("error",""))));
+            }catch(Exception e){show("手表试振失败："+e.getClass().getSimpleName()+" "+e.getMessage());}},"WatchHapticCheck").start();
+            return;
+        }
         if (getIntent().getBooleanExtra("check_widgets", false)) {
             android.appwidget.AppWidgetManager widgets=android.appwidget.AppWidgetManager.getInstance(this);
             StringBuilder report=new StringBuilder("桌面实际分配尺寸（dp）：");

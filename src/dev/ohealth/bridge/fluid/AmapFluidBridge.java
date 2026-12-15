@@ -306,6 +306,7 @@ public final class AmapFluidBridge {
                     if (TransitPresentation.validate(intent.getStringExtra("transit_presentation")) != null)
                         event.transitPresentation = intent.getStringExtra("transit_presentation");
                     event.sourcePackage = getSentFromPackage();
+                    event.started=intent.getBooleanExtra("started",false);
                     if(TrackrSource.PACKAGE.equals(event.sourcePackage)){
                         trackrAbsenceSent=false;scheduleTrackrCheck(500);
                     }
@@ -350,6 +351,14 @@ public final class AmapFluidBridge {
     }
 
     private void applyNativeTrip(AmapSceneData event) {
+        if(AMAP.equals(event.sourcePackage)&&honorPolicy!=null&&!AmapSceneData.isTaxi(event.type)){
+            Context c=Targets.appContext();
+            if(event.end)NavigationHapticBridge.emit(c,"end","navigation",false);
+            else if(event.started)NavigationHapticBridge.emit(c,"start","navigation",true);
+            else if(event.title.contains("暂停导航"))NavigationHapticBridge.emit(c,"pause","navigation",true);
+            else if(event.title.contains("恢复导航")||event.title.contains("继续导航"))NavigationHapticBridge.emit(c,"resume","navigation",true);
+            else NavigationHapticBridge.emit(c,"state","navigation",true);
+        }
         if(AMAP.equals(event.sourcePackage)&&!event.end){amapAbsentSince=0;scheduleAmapGuard();}
         try {
             if (event.type == AmapSceneSource.TRANSIT) {
@@ -525,7 +534,11 @@ public final class AmapFluidBridge {
         } else {
             alert = previous == null ? 1 : 0;
         }
-        post.invoke(postTarget, FluidCardPayload.build(trip.sourcePackage, trip.title, trip.body, spec, id, alert));
+        if(id==TRANSIT_CARD_ID&&honorPolicy!=null&&previous!=null&&alert>0){
+            String stage=trip.title+" "+trip.body;
+            NavigationHapticBridge.emit(Targets.appContext(),stage.contains("下车")||stage.contains("换乘")?"near":"turn",transitMilestone(trip.title),true);
+        }
+        post.invoke(postTarget, FluidCardPayload.build(trip.sourcePackage, trip.title, trip.body, spec, id, id==TRANSIT_CARD_ID&&honorPolicy!=null?0:alert));
         String sourceKey = notificationKey == null && previous != null ? previous.notificationKey : notificationKey;
         tripCards.put(id, new TripCard(trip, sourceKey, connection, sentTripTime, p1, arr, t3));
         if (previous == null) {
@@ -560,6 +573,7 @@ public final class AmapFluidBridge {
     }
 
     private void withdrawTrip(int id, boolean forceRemove) throws ReflectiveOperationException {
+        if(id==TRANSIT_CARD_ID&&tripCards.containsKey(id))NavigationHapticBridge.emit(Targets.appContext(),"state","navigation",false);
         if (tripCards.containsKey(id)) {
             remove.invoke(removeTarget, cardIdentity(tripCards.get(id).trip.sourcePackage,id));
             tripCards.remove(id);
@@ -1012,6 +1026,7 @@ public final class AmapFluidBridge {
         if (!key.equals(activeKey)) {
             return;
         }
+        NavigationHapticBridge.emit(Targets.appContext(),"state","navigation",false);
         if (NATIVE_DRIVE_KEY.equals(key)) {
             lastNativeDriveAt = 0L;
         }
@@ -1084,8 +1099,11 @@ public final class AmapFluidBridge {
             Bundle data = payload.getBundle("fluid_data");
             if (data != null) {
                 data.putBoolean("ohealth_bridge_navigation_card", true);
-                data.putInt(FluidCardPayload.NOTIFY_LEVEL_KEY, routeAlert && honorPolicy.navigationVibration() ? 1 : 0);
+                data.putInt(FluidCardPayload.NOTIFY_LEVEL_KEY,0);
             }
+            if(activeKey!=null&&(nav.title.contains("偏离")||nav.title.contains("偏航")||nav.detail.contains("重新规划"))){
+                if(lastTitle==null||(!lastTitle.contains("偏离")&&!String.valueOf(lastDetail).contains("重新规划")))NavigationHapticBridge.emit(Targets.appContext(),"off_route","route",true);
+            }else if(routeAlert)NavigationHapticBridge.emit(Targets.appContext(),direction.equals(oldDirection)?"near":"turn",direction+"/"+distanceBucket(meters),true);
         }
         post.invoke(postTarget, payload);
 

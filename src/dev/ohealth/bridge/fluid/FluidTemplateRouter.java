@@ -521,13 +521,13 @@ final class FluidTemplateRouter {
         String detail = model.optString("detail"), eta = model.optString("eta"), state = model.optString("state");
         FluidTemplateSpec spec = new FluidTemplateSpec("public-transit", "center:public-transit1");
         int color = model.optInt("color", 0xff2692ee);
-        String title = station.isEmpty() ? heading : station;
-        String subtitle = line.isEmpty() ? heading : line + " · " + heading;
-        String info = next.isEmpty() ? detail : next + (detail.isEmpty() ? "" : " · " + detail);
-        spec.addText("B1", title).addText("C1", subtitle).addText("C2", info).addText("C3", eta);
-        spec.indicatorText = station.isEmpty() ? heading : heading + " · " + station;
+        TransitWatchText text=TransitWatchText.build(state,heading,station,line,next,detail,eta,trip.meters);
+        // Watch compact public-transit uses C2 as its body; C1 may only appear after expansion.
+        spec.addText("B1",text.action).addText("C1",text.target).addText("C2",text.preview).addText("C3",text.extra);
+        spec.indicatorText = text.action;
         spec.addText("B", spec.indicatorText).addImage("A1", icon, false).addImage("D1", icon, false);
-        spec.legacyB1 = title; spec.legacyC1 = subtitle; spec.legacyC2 = info; spec.defaultC = subtitle;
+        spec.legacyB1=text.action;spec.legacyC1=text.target;spec.legacyC2=text.preview;spec.defaultC=text.action;
+        spec.notificationTitle=text.action;spec.notificationText=text.preview;
         spec.setGradient(0xff123746, 0xff12202b);
         String from = model.optString("start", "当前位置");
         String to = model.optString("end", station);

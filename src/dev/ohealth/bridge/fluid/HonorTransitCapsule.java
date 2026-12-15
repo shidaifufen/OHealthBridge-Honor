@@ -225,7 +225,7 @@ public final class HonorTransitCapsule {
                 Map<Object,Object> cardRecords = (Map<Object,Object>) Xp.getObjectField(cards, "mHeadsupMap");
                 Object record = cardRecords.get(KEY);
                 boolean added = record == null;
-                if (content == null) content = new HonorTransitCardView(context, model);
+                if (content == null) content = new HonorTransitCardView(context, model,HonorTransitCapsule::collapseForExternalActivity);
                 else content.update(model);
                 if (added) {
                     record = call(factory, "createLocalCardRecord", content, KEY, true, false, false,
@@ -260,6 +260,14 @@ public final class HonorTransitCapsule {
         try { if(cards!=null)call(cards,"onCardRemove",KEY); call(manager, "onDynamicCapsuleDataRemove", KEY, false); }
         catch (Exception e) { Xp.log(HonorTransitDisplay.TAG, "renderer_remove_failed"); }
         owner = null; lastModel = ""; lastCapsule = ""; content = null;
+    }
+    private static void collapseForExternalActivity(){
+        try{
+            if(cluster==null)cluster=Class.forName("com.hihonor.systemui.dynamicserver.helper.DynamicCardClusterHelper",false,manager.getClass().getClassLoader())
+                    .getMethod("getInstance",Context.class).invoke(null,context);
+            Object top=call(cluster,"getTopDynamicCardRecord");
+            if(top!=null&&KEY.equals(Xp.getObjectField(top,"key")))call(cluster,"dismissCardsWindow",true,true);
+        }catch(Exception e){Xp.log(HonorTransitDisplay.TAG,"external_activity_collapse_failed "+e.getClass().getSimpleName());}
     }
     private static void field(Object target, String name, Object value) throws Exception {
         for (Class<?> type = target.getClass(); type != null; type = type.getSuperclass()) {

@@ -12,6 +12,7 @@ tests=(
  dev.ohealth.bridge.HealthInterfaceResolverTest
  dev.ohealth.bridge.fluid.HonorMilestoneTrackerTest
  dev.ohealth.bridge.fluid.HonorCardFilterTest
+ dev.ohealth.bridge.fluid.TransitWatchTextTest
  dev.ohealth.bridge.installer.InstallTargetTest
  dev.ohealth.bridge.sleep.SnoreSessionTest
  dev.ohealth.bridge.watchcard.WatchCardStatusTest
@@ -22,3 +23,7 @@ sources=()
 for test in "${tests[@]}"; do sources+=("$ROOT/tests/${test//.//}.java"); done
 javac -encoding UTF-8 -cp "$CLASSES:$ANDROID_JAR" -d "$TEST_CLASSES" "${sources[@]}"
 for test in "${tests[@]}"; do java -cp "$TEST_CLASSES:$CLASSES:$ANDROID_JAR" "$test"; done
+javac -encoding UTF-8 -d "$TEST_CLASSES" \
+ "$ROOT/watch-local/src/dev/ohealth/watchlocal/HapticPattern.java" \
+ "$ROOT/watch-local/tests/dev/ohealth/watchlocal/HapticPatternTest.java"
+java -cp "$TEST_CLASSES" dev.ohealth.watchlocal.HapticPatternTest

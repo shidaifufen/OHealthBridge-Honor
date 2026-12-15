@@ -6,7 +6,14 @@ public final class SnoreSessionTest {
         check(SnoreSession.actualSleepStart(1,1000,0,1001),"actual falling asleep signal");
         check(!SnoreSession.actualSleepStart(0,1000,1100,1101),"wake signal never starts recording");
         check(!SnoreSession.actualSleepStart(2,1000,0,1001),"unknown state never starts recording");
-        check(!SnoreSession.actualSleepStart(1,1000,1100,1101),"completed history excluded");
+        check(SnoreSession.actualSleepStart(1,1000,1100,1101),"live state transition remains authoritative with end metadata");
+        check(SnoreSession.actualSleepStart(1,1000,900,1101),"prior interval end retained by firmware");
+        check(!SnoreSession.actualSleepStart(0,1000,1100,1101),"wake interval never starts recording");
+        check(SnoreSession.signalSeconds(1797355383000L)==1797355383L,"milliseconds normalized");
+        check(SnoreSession.signalSeconds(-1)==0&&SnoreSession.signalSeconds(0xffffffffL)==0,"unknown timestamp sentinel");
+        check(!SnoreSession.stopFromMode(false,"asleep"),"sleep mode switch does not cancel actual sleep recording");
+        check(SnoreSession.stopFromMode(false,"mode"),"mode-triggered recording stops with mode");
+        check(!SnoreSession.stopFromMode(true,"mode"),"entering mode does not stop recording");
         check(!SnoreSession.actualSleepStart(1,1000,0,100000),"stale sleep state excluded");
         check(SnoreSession.reserveAllowed(1000,1000,0,false,false),"fresh sleep signal");
         check(!SnoreSession.reserveAllowed(1000,1000,1000,false,false),"duplicate after process restart");

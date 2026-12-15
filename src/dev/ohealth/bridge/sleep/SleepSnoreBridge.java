@@ -23,7 +23,6 @@ public final class SleepSnoreBridge {
     private static final String EXTRA="dev.ohealth.bridge.SNORE_TOKEN", CHANNEL="ohealth_auto_snore";
     private static final int NOTICE=0x4f48534e;
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
-    private static long lastSignal;
     private static boolean installed;
     private static volatile Service recorderService;
     private static Intent command(Context c,int code){return new Intent().setClassName(c,SERVICE).putExtra("AUDIO_RECORD_KEY",code);}
@@ -51,7 +50,7 @@ public final class SleepSnoreBridge {
                 Object ts=Xp.callMethod(value,"getTimestamp");
                 Xp.log("OHealthBridge.Snore","sleep_signal start="+start+" enabled="+enabled()+" timestamp="+ts+" now="+System.currentTimeMillis()/1000);
                 if(start&&ts instanceof Number&&"mode".equals(Config.autoSnoreTrigger()))signal(((Number)ts).longValue());
-                else if(!start){Context c=Targets.appContext();if(c!=null)stopOwned(c);}
+                else if(SnoreSession.stopFromMode(start,Config.autoSnoreTrigger())){Context c=Targets.appContext();if(c!=null)stopOwned(c);}
                 return result;
             });
             if(Targets.gen()==Targets.GEN_613){
@@ -67,21 +66,25 @@ public final class SleepSnoreBridge {
                             if(from!=null&&(from.equals(node)||from.equals(mac))){
                                 Object message=chain.getArg(1);Object parsed=parse.invoke(null,(byte[])Xp.callMethod(message,"getData"));
                                 int state=((Number)Xp.callMethod(parsed,"getState")).intValue();
-                                long at=((Number)Xp.callMethod(parsed,"getStartTime")).longValue();
-                                long end=((Number)Xp.callMethod(parsed,"getEndTime")).longValue();
-                                Xp.log("OHealthBridge.Snore","actual_sleep_state="+state);
+                                long at=SnoreSession.signalSeconds(((Number)Xp.callMethod(parsed,"getStartTime")).longValue());
+                                long end=SnoreSession.signalSeconds(((Number)Xp.callMethod(parsed,"getEndTime")).longValue());
+                                long now=System.currentTimeMillis()/1000;
+                                Xp.log("OHealthBridge.Snore","actual_sleep_state="+state+" startAge="+(at==0?-1:now-at)+" hasEnd="+(end>0));
                                 Context c=Targets.appContext();
                                 if(c!=null&&SnoreSession.actualSleepStart(state,at,end,System.currentTimeMillis()/1000)){
                                     File known=new File(c.getFilesDir(),"ohealth-snore-detected.json");JSONObject previous=read(known);
                                     long session=at>0?at:previous.optBoolean("asleep")?previous.optLong("session"):System.currentTimeMillis()/1000;
                                     write(known,new JSONObject().put("asleep",true).put("session",session));signal(session);
                                 }else if(state==0&&c!=null){new File(c.getFilesDir(),"ohealth-snore-detected.json").delete();stopOwned(c);}
+                                else if(state==1)Xp.log("OHealthBridge.Snore","actual_sleep_ignored_invalid_start_time");
+                            }else{
+                                Xp.log("OHealthBridge.Snore","actual_sleep_ignored_unpaired_source");
                             }
                         }
                     }catch(Exception e){Xp.log("OHealthBridge.Snore","actual_sleep_signal_rejected "+e.getClass().getSimpleName());}
                     return chain.proceed();
                 });
-                Xp.log("OHealthBridge.Snore","actual_sleep_hook_ready");
+                Xp.log("OHealthBridge.Snore","actual_sleep_hook_ready transition_policy=live-v2");
             }
             Class<?> service=Class.forName(SERVICE,false,loader);
             xp.hook(service.getDeclaredMethod("onStartCommand",Intent.class,int.class,int.class)).intercept(chain->{
@@ -118,6 +121,13 @@ public final class SleepSnoreBridge {
                     if(token!=null)MAIN.postDelayed(()->start(a,token),350);}
                 return result;
             });
+            xp.hook(Activity.class.getDeclaredMethod("onNewIntent",Intent.class)).intercept(chain->{
+                Activity a=(Activity)chain.getThisObject();Intent intent=(Intent)chain.getArg(0);
+                if(a.getClass().getName().equals(ACTIVITY)&&intent!=null&&intent.hasExtra(EXTRA)){
+                    a.setIntent(intent);String token=intent.getStringExtra(EXTRA);MAIN.postDelayed(()->start(a,token),350);
+                }
+                return chain.proceed();
+            });
             Xp.log("OHealthBridge.Snore","sleep_mode_hooks_ready");
         }catch(Throwable e){Xp.log("OHealthBridge.Snore","unsupported_health_version "+e.getClass().getSimpleName());}
     }
@@ -137,6 +147,10 @@ public final class SleepSnoreBridge {
                     .setContentTitle("asleep".equals(Config.autoSnoreTrigger())?"手表已确认入睡":"手表已开启睡眠模式").setContentText("若未自动开始，点按启动健康鼾声监测")
                     .setContentIntent(PendingIntent.getActivity(ctx,NOTICE,launch,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE)).setAutoCancel(true).build());
             ctx.startActivity(launch);
+            Xp.log("OHealthBridge.Snore","recording_screen_requested");
+            MAIN.postDelayed(()->{
+                if(valid(ctx,token,false))Xp.log("OHealthBridge.Snore","recording_screen_not_resumed; notification_action_available");
+            },6000);
         }catch(Exception e){Xp.log("OHealthBridge.Snore","launch_rejected "+e.getClass().getSimpleName());}
     }
     private static String reserve(Context ctx,long timestamp)throws Exception{
@@ -151,8 +165,8 @@ public final class SleepSnoreBridge {
             if(!SnoreSession.reserveAllowed(timestamp,System.currentTimeMillis()/1000,seen,reserved,owned)){
                 Xp.log("OHealthBridge.Snore","start_guard age="+(System.currentTimeMillis()/1000-timestamp)+" seen="+(timestamp<=seen)+" pending="+reserved+" owned="+owned);return null;
             }
-            String token=UUID.randomUUID().toString();write(pending(ctx),new JSONObject().put("token",token).put("at",now).put("trigger",Config.autoSnoreTrigger()));
-            write(previous,new JSONObject().put("signal",timestamp));lastSignal=timestamp;return token;
+            String token=UUID.randomUUID().toString();write(pending(ctx),new JSONObject().put("token",token).put("at",now).put("trigger",Config.autoSnoreTrigger()).put("signal",timestamp));
+            return token;
         }
     }
     private static boolean running(Context ctx){
@@ -173,7 +187,9 @@ public final class SleepSnoreBridge {
         try(java.io.RandomAccessFile lock=new java.io.RandomAccessFile(new File(a.getFilesDir(),"ohealth-snore.lock"),"rw");
             java.nio.channels.FileLock ignored=lock.getChannel().lock()){
             if(!valid(a,token,false))return;
-            write(ownership(a),new JSONObject().put("token",token).put("at",SystemClock.elapsedRealtime()).put("confirmed",false));
+            JSONObject request=read(pending(a));
+            write(ownership(a),new JSONObject().put("token",token).put("at",SystemClock.elapsedRealtime()).put("confirmed",false)
+                    .put("trigger",request.optString("trigger","mode")).put("signal",request.optLong("signal")));
             pending(a).delete();a.startForegroundService(command(a,0).putExtra(EXTRA,token));
             a.getSystemService(NotificationManager.class).cancel(NOTICE);
             a.getIntent().removeExtra(EXTRA);MAIN.postDelayed(a::finish,1500);
@@ -183,7 +199,9 @@ public final class SleepSnoreBridge {
     private static void confirm(Service service,String token,int attempt){MAIN.postDelayed(()->{
         if(!sameOwner(service,token))return;
         if(nativeRecording(service)){
-            try{JSONObject o=read(ownership(service));o.put("confirmed",true);write(ownership(service),o);Xp.log("OHealthBridge.Snore","native_recording_confirmed");}catch(Exception e){Xp.log("OHealthBridge.Snore","confirmation_store_failed");}
+            try{JSONObject o=read(ownership(service));o.put("confirmed",true);write(ownership(service),o);
+                write(new File(service.getFilesDir(),"ohealth-snore-signal-"+o.optString("trigger","mode")+".json"),new JSONObject().put("signal",o.optLong("signal")));
+                Xp.log("OHealthBridge.Snore","native_recording_confirmed");}catch(Exception e){Xp.log("OHealthBridge.Snore","confirmation_store_failed");}
         }else if(attempt<9)confirm(service,token,attempt+1);
         else{clearOwner(service,token);Xp.log("OHealthBridge.Snore","native_recording_not_started");}
     },500);}

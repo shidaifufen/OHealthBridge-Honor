@@ -104,8 +104,8 @@ final class FluidCardPayload {
         fluidData.putBoolean("KEY_NOTIFY_FORCE_SHOW", true);
 
         // 8) 旧协议扁平键 + DEFAULT_C 兜底
-        final String titleSafe = title == null ? "" : title;
-        final String textSafe = text == null ? "" : text;
+        final String titleSafe = !spec.notificationTitle.isEmpty()?spec.notificationTitle:title == null ? "" : title;
+        final String textSafe = !spec.notificationText.isEmpty()?spec.notificationText:text == null ? "" : text;
         final String defC = !spec.defaultC.isEmpty() ? spec.defaultC
                 : (!titleSafe.isEmpty() ? titleSafe : pkg);
         fluidData.putString(DEFAULT_C, defC);

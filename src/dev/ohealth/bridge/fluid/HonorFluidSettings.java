@@ -80,6 +80,18 @@ final class HonorFluidSettings {
             if (!saved) fail(activity);
             return saved;
         });
+        Object strength = create(cl,"androidx.preference.Preference",themed);
+        Xp.callMethod(strength,"setKey",KEY+"_navigation_strength");Xp.callMethod(strength,"setPersistent",false);
+        Xp.callMethod(strength,"setTitle","导航震感");
+        Xp.callMethod(strength,"setSummary",("strong".equals(policy.navigationStrength())?"明显双振":"轻柔双振")+" · 需两端联动桥 0.6，遵循手表勿扰");
+        listener(strength,cl,"OnPreferenceClickListener","setOnPreferenceClickListener",args->{
+            new android.app.AlertDialog.Builder(activity).setTitle("导航震感")
+                .setSingleChoiceItems(new String[]{"轻柔双振","明显双振"},"strong".equals(policy.navigationStrength())?1:0,(dialog,which)->{
+                    if(policy.setNavigationStrength(which==1?"strong":"gentle"))Xp.callMethod(strength,"setSummary",(which==1?"明显双振":"轻柔双振")+" · 需两端联动桥 0.6，遵循手表勿扰");
+                    else fail(activity);dialog.dismiss();
+                }).setNeutralButton("试振",(dialog,which)->NavigationHapticBridge.test(activity))
+                .setNegativeButton("取消",null).show();return true;
+        });
         // Create all children first, then attach the category to obtain its
         // PreferenceManager before adding them (AndroidX assigns IDs on add).
         Class<?> pref = Class.forName("androidx.preference.Preference", false, cl);
@@ -90,6 +102,7 @@ final class HonorFluidSettings {
             if (!Boolean.TRUE.equals(addChild.invoke(category, toggle))
                     || !Boolean.TRUE.equals(addChild.invoke(category, vibration))
                     || !Boolean.TRUE.equals(addChild.invoke(category, navVibration))
+                    || !Boolean.TRUE.equals(addChild.invoke(category, strength))
                     || !Boolean.TRUE.equals(addChild.invoke(category, apps))) throw new IllegalStateException("Controls not attached");
         } catch (Exception e) {
             Xp.findMethodExact(screen.getClass(), "removePreference", pref).invoke(screen, category);

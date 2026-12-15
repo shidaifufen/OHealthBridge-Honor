@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.ohealth.bridge"
-    android:versionCode="123"
-    android:versionName="2.94.2-honor.22">
+    android:versionCode="124"
+    android:versionName="2.94.2-honor.23">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28" />
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="dev.ohealth.bridge.permission.WATCH_VOICE" />
     <queries>
         <package android:name="com.tencent.mm" />
         <package android:name="com.hihonor.android.internal.app" />
@@ -48,6 +49,7 @@
 
         <provider android:name="dev.ohealth.bridge.mijia.WatchVoiceProvider" android:authorities="dev.ohealth.bridge.watch.voice" android:exported="true" android:permission="dev.ohealth.bridge.permission.WATCH_VOICE" />
         <provider android:name="dev.ohealth.bridge.mijia.HealthMijiaProvider" android:authorities="dev.ohealth.bridge.health.mijia" android:exported="true" android:grantUriPermissions="true" />
+        <provider android:name="dev.ohealth.bridge.mijia.WatchEventProvider" android:authorities="dev.ohealth.bridge.watch.events" android:exported="true" />
 
         <activity android:name="dev.ohealth.bridge.earbuds.EarbudsActivity" android:icon="@mipmap/ic_earbuds" android:exported="false" android:theme="@android:style/Theme.DeviceDefault.DayNight" />
         <provider android:name="dev.ohealth.bridge.earbuds.EarbudsProvider" android:authorities="dev.ohealth.bridge.earbuds" android:exported="true" />

@@ -1,14 +1,16 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.ohealth.watchlocal" android:versionCode="5" android:versionName="0.5">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.ohealth.watchlocal" android:versionCode="6" android:versionName="0.6">
 <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28"/>
 <uses-permission android:name="android.permission.BLUETOOTH"/><uses-permission android:name="android.permission.BLUETOOTH_ADMIN"/>
 <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/><uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/><uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
 <uses-permission android:name="android.permission.WAKE_LOCK"/>
+<uses-permission android:name="android.permission.VIBRATE"/>
 <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
 <uses-permission android:name="dev.ohealth.bridge.permission.WATCH_VOICE"/>
 <queries><package android:name="dev.ohealth.bridge"/></queries>
 <application android:icon="@mipmap/ic_voice" android:roundIcon="@mipmap/ic_voice" android:label="手表米家语音桥" android:debuggable="false" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
 <service android:name=".RelayService" android:exported="false"/>
+<provider android:name=".WatchRelayProvider" android:authorities="dev.ohealth.watchlocal.relay" android:exported="true" android:permission="dev.ohealth.bridge.permission.WATCH_VOICE"/>
 <receiver android:name=".BootReceiver" android:exported="false"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter></receiver>
 <activity android:name=".ResultActivity" android:exported="false" android:launchMode="singleTop"/>
 <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>

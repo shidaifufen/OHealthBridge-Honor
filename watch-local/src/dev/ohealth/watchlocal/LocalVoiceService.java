@@ -20,6 +20,7 @@ public final class LocalVoiceService extends AccessibilityService {
     protected void onServiceConnected(){
         enabled=true;
         WatchEndpointSync.start(this);
+        if(getSharedPreferences("relay",0).getBoolean("navigation_enabled",true))try{startForegroundService(new Intent(this,RelayService.class));}catch(RuntimeException e){Log.w("WatchLocalVoice","navigation listener unavailable");}
         Snapshot baseline=snapshot();
         if(baseline!=null)candidate=key(baseline); // Never replay an existing answer on enabling.
         Log.i("WatchLocalVoice","ready: Breeno app launcher and authenticated Mijia relay");

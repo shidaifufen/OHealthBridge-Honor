@@ -1,0 +1,44 @@
+package dev.ohealth.bridge.fluid;
+
+import android.content.Context;import android.net.Uri;import android.os.*;import java.util.*;import java.util.concurrent.*;import org.json.JSONObject;import dev.ohealth.bridge.Xp;
+
+/** Bounded event delivery; no timers or network scan while navigation is idle. */
+final class NavigationHapticBridge {
+ private static final ThreadPoolExecutor jobs=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(8),new ThreadPoolExecutor.DiscardOldestPolicy());
+ private static final Map<String,Long> seen=new HashMap<>();
+ private static boolean active;
+ private static boolean restored;
+ private static long lastState;
+ static synchronized void emit(Context c,String kind,String key,boolean nextActive){
+  if(c==null||!"HONOR".equalsIgnoreCase(Build.MANUFACTURER))return;
+  HonorFluidPolicy policy=HonorFluidPolicy.get(c);
+  android.content.SharedPreferences session=c.getSharedPreferences("ohealth_navigation_haptic_session",0);
+  if(!restored){restored=true;long age=System.currentTimeMillis()-session.getLong("at",0);active=age>=0&&age<12*60*60_000L&&session.getBoolean("active",false);}
+  if(kind.equals("end")&&!active)return;
+  boolean changed=active!=nextActive;active=nextActive;
+  if(!policy.navigationVibration()&&!kind.equals("settings")){if(changed)session.edit().putBoolean("active",active).putLong("at",System.currentTimeMillis()).apply();return;}
+  long now=SystemClock.elapsedRealtime();String fingerprint=kind+"|"+key+"|"+nextActive+"|"+policy.navigationStrength()+"|"+policy.navigationVibration();
+  synchronized(seen){
+   seen.entrySet().removeIf(e->now-e.getValue()>10000);
+   if(!changed&&now-seen.getOrDefault(fingerprint,-10000L)<2000)return;
+   if(kind.equals("state")&&!changed&&now-lastState<30000)return;
+   seen.put(fingerprint,now);if(kind.equals("state"))lastState=now;active=nextActive;
+  }
+  session.edit().putBoolean("active",active).putLong("at",System.currentTimeMillis()).apply();
+  try{
+   String payload=new JSONObject().put("kind",kind).put("key",key.length()>120?key.substring(0,120):key)
+    .put("enabled",policy.enabled()&&policy.navigationVibration()).put("strength",policy.navigationStrength())
+    .put("active",active).put("at",System.currentTimeMillis()).toString();
+   jobs.execute(()->{
+    if(System.currentTimeMillis()-newTime(payload)>15000)return;
+    Bundle data=new Bundle();data.putString("query",payload);
+    try{Bundle result=c.getContentResolver().call(Uri.parse("content://dev.ohealth.bridge.watch.events"),"haptic",null,data);
+     Xp.log("OHealthBridge.NavHaptic","event="+kind+" acknowledged="+(result!=null&&result.getBoolean("ok")));
+    }catch(Exception e){Xp.log("OHealthBridge.NavHaptic","event="+kind+" unavailable="+e.getClass().getSimpleName());}
+   });
+  }catch(Exception ignored){}
+ }
+ private static long newTime(String json){try{return new JSONObject(json).optLong("at");}catch(Exception e){return 0;}}
+ static void settings(Context c){emit(c,"settings","settings",active);}
+ static void test(Context c){emit(c,"test","manual",active);}
+}

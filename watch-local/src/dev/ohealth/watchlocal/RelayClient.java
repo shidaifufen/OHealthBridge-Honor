@@ -3,11 +3,11 @@ import android.content.*;import android.bluetooth.*;import java.io.*;import java
 final class RelayClient {
  private static final ScheduledExecutorService timeouts=Executors.newSingleThreadScheduledExecutor();
  static JSONObject request(Context c,String query,String mode,String id)throws Exception{
-  Pairing pair=Pairing.load(c);if(!pair.role.equals("watch"))throw new IOException("wrong role");
+  Pairing pair=Pairing.load(c);if(pair.role.equals("phone")&&!mode.equals("haptic"))throw new IOException("wrong role");
   BluetoothAdapter adapter=BluetoothAdapter.getDefaultAdapter();if(adapter==null||!adapter.isEnabled())throw new IOException("bluetooth disabled");
   BluetoothDevice peer=adapter.getRemoteDevice(pair.peer);if(peer.getBondState()!=BluetoothDevice.BOND_BONDED)throw new SecurityException("phone no longer paired");
   BluetoothSocket socket=peer.createRfcommSocketToServiceRecord(Wire.UUID);
-  ScheduledFuture<?> timeout=timeouts.schedule(()->{try{socket.close();}catch(IOException ignored){}},22,TimeUnit.SECONDS);
+  ScheduledFuture<?> timeout=timeouts.schedule(()->{try{socket.close();}catch(IOException ignored){}},mode.equals("haptic")?7:22,TimeUnit.SECONDS);
   String phase="connect";
   try(RequestWake awake=new RequestWake(c,"watch")){
    RelayTrace.mark(c,"watch",phase);socket.connect();phase="hello";RelayTrace.mark(c,"watch",phase);DataInputStream in=new DataInputStream(socket.getInputStream());DataOutputStream out=new DataOutputStream(socket.getOutputStream());

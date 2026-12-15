@@ -29,7 +29,7 @@ final class HonorTransitCardView extends LinearLayout {
     private String itinerarySignature = "";
     private int selectedLeg=-1;
 
-    HonorTransitCardView(Context context, JSONObject model) {
+    HonorTransitCardView(Context context, JSONObject model, Runnable openedExternal) {
         super(context);
         density = getResources().getDisplayMetrics().density;
         setOrientation(VERTICAL);
@@ -66,7 +66,7 @@ final class HonorTransitCardView extends LinearLayout {
                 if (keyguard != null && keyguard.isKeyguardLocked()) {
                     Toast.makeText(context, "请先解锁手机，再打开乘车码", Toast.LENGTH_SHORT).show(); return;
                 }
-                try { context.startActivity(rideCode); }
+                try { context.startActivity(rideCode);if(openedExternal!=null)openedExternal.run(); }
                 catch (RuntimeException e) { Toast.makeText(context, "暂时无法打开支付宝乘车码", Toast.LENGTH_SHORT).show(); }
             });
             actions.addView(code, new LayoutParams(LayoutParams.WRAP_CONTENT, dp(29)));
@@ -96,18 +96,22 @@ final class HonorTransitCardView extends LinearLayout {
         selectedLeg=selected;
         overview.setText("全程概览"+(legs!=null&&selected>=0?"  ·  第 "+(selected+1)+" / "+legs.length()+" 段":""));
         overview.setVisibility(legs!=null&&legs.length()>0?VISIBLE:GONE);itinerary.setVisibility(overview.getVisibility());
-        String nextItinerary = String.valueOf(legs) + "|" + selected;
+        String nextItinerary = String.valueOf(legs) + "|" + selected+"|"+model.optInt("color",0xff2692ee);
         if (!nextItinerary.equals(itinerarySignature)) {
         itinerarySignature = nextItinerary;
         chips.removeAllViews();
         if (legs != null) for (int i = 0; i < legs.length(); i++) {
             JSONObject leg = legs.optJSONObject(i); if (leg == null) continue;
-            TextView chip = text(10, i == selected ? 0xfff2f7ff : i<selected?0xff91c8b0:0xff9ba9bd, i == selected);
             String label = leg.optString("label").replaceAll("[（(].*", "").replace("步行至终点", "步行");
+            int routeColor=leg.optInt("color",model.optInt("color",0xff2692ee));
+            if(label.contains("号线")&&(routeColor==0xff8b919a||routeColor==0xff848b94))routeColor=model.optInt("color",0xff2692ee);
+            int rgb=routeColor&0x00ffffff;
+            boolean bright=android.graphics.Color.red(routeColor)*.299+android.graphics.Color.green(routeColor)*.587+android.graphics.Color.blue(routeColor)*.114>170;
+            TextView chip = text(10,i==selected?(bright?0xff111923:0xfff8fbff):0xffe0e6ed,i==selected);
             chip.setText((i<selected?"✓  ":(i+1)+"  ")+label); chip.setSingleLine(); chip.setGravity(Gravity.CENTER);
             chip.setPadding(dp(4), 0, dp(4), 0);
-            GradientDrawable shape = rounded(i == selected ? 0x664176b8 : i<selected?0x22477b62:0x182d3a4c, 8);
-            shape.setStroke(dp(1), i == selected ? 0xff85baff : i<selected?0x666f9f87:0x364f627a); chip.setBackground(shape);
+            GradientDrawable shape = rounded(i==selected?(0xff000000|rgb):i<selected?(0x88000000|rgb):0x00000000,8);
+            shape.setStroke(dp(1),i==selected?0xffe5edfa:(0xff000000|rgb));chip.setBackground(shape);
             int available=Math.max(dp(230),getResources().getDisplayMetrics().widthPixels-dp(70));
             int visible=Math.min(5,legs.length());int width=(available-dp(4)*(visible-1))/visible;
             LayoutParams cell = new LayoutParams(Math.max(dp(56),width), dp(30));
