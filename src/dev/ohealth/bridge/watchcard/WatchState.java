@@ -149,14 +149,27 @@ public final class WatchState {
     }
 
     public static boolean setFind(Context ctx, String state) {
+        return setFind(ctx, state, "");
+    }
+
+    public static boolean setFind(Context ctx, String state, String expectedMac) {
+        return submitFind(ctx, state, expectedMac) > 0;
+    }
+
+    /** Return the provider's exact request identity, including a deduplicated request. */
+    static long submitFind(Context ctx, String state, String expectedMac) {
         Bundle in = new Bundle();
         in.putLong("ts", System.currentTimeMillis());
+        in.putString("expected_mac", expectedMac);
         Bundle out = call(ctx, "setFind", state, in);
-        boolean ok = out != null && out.getBoolean("ok", false);
-        if (ok) {
-            broadcastFind(ctx, state);
-        }
-        return ok;
+        long request = out != null && out.getBoolean("ok", false) ? out.getLong("ts", 0) : 0;
+        if (request > 0) broadcastFind(ctx, state);
+        return request;
+    }
+
+    static void findResult(Context ctx, long timestamp, String result) {
+        Bundle extras = new Bundle(); extras.putLong("ts", timestamp);
+        call(ctx, "setFindResult", result, extras);
     }
 
     public static String toggleFind(Context ctx) {

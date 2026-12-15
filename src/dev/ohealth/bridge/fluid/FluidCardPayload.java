@@ -19,6 +19,9 @@ final class FluidCardPayload {
     static Bundle build(String pkg, String title, String text,
                                       FluidTemplateSpec spec, int sbnId, int notifyLevel) {
         final Bundle fluidData = new Bundle();
+        fluidData.putBoolean("ohealth_bridge_navigation_card", "navigation".equals(spec.sceneName)
+                || "amap-navigation".equals(spec.sceneName) || spec.sceneName.contains("transit")
+                || "realtime-vehicle".equals(spec.sceneName));
         fluidData.putString("KEY_DATA_SOURCE_PKG", pkg);
 
         // 1) 模板类型 KEY_TYPES

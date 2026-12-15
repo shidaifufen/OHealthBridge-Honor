@@ -41,7 +41,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam;
 public class HookEntry extends XposedModule {
 
     public static final String TARGET_PKG = "com.heytap.health";
-    public static final String MODULE_VERSION = "2.94.2";
+    public static final String MODULE_VERSION = "2.94.2-honor.21";
     private static final String TAG = "OHealthBridge";
     private static boolean sNotified = false;
     private static boolean sInstalled = false;
@@ -63,14 +63,38 @@ public class HookEntry extends XposedModule {
 
     @Override
     public void onPackageReady(PackageReadyParam param) {
+        if (dev.ohealth.bridge.mijia.HonorDeviceCenter.PACKAGE.equals(param.getPackageName())
+                && param.getPackageName().equals(sProcessName)) {
+            dev.ohealth.bridge.mijia.HonorDeviceCenter.install(param.getClassLoader());
+            dev.ohealth.bridge.watchcard.HonorWatchCard.install(param.getClassLoader(), this);
+            dev.ohealth.bridge.earbuds.HonorEarbudArtwork.install(this,param.getClassLoader());
+        }
+        if ("com.android.systemui".equals(param.getPackageName()) && "com.android.systemui".equals(sProcessName)) {
+            dev.ohealth.bridge.fluid.HonorCapsuleSource.install(param.getClassLoader());
+            dev.ohealth.bridge.fluid.HonorTransitCapsule.install(param.getClassLoader());
+        }
+        if (dev.ohealth.bridge.mijia.HonorMijiaBridge.YOYO.equals(param.getPackageName())
+                || dev.ohealth.bridge.mijia.HonorMijiaBridge.MIJIA.equals(param.getPackageName())) {
+            dev.ohealth.bridge.mijia.HonorMijiaBridge.install(param.getPackageName(), param.getClassLoader());
+        }
+        if (TARGET_PKG.equals(param.getPackageName())) dev.ohealth.bridge.mijia.WatchMijiaBridge.install(param.getClassLoader());
+        if (dev.ohealth.bridge.fluid.TrackrSource.PACKAGE.equals(param.getPackageName())) {
+            dev.ohealth.bridge.fluid.TrackrSource.install(this, param.getClassLoader());
+            dev.ohealth.bridge.commute.MetroBridge.install(this, param.getClassLoader());
+        }
+        if (dev.ohealth.bridge.earbuds.HonorEarbudsSource.PACKAGE.equals(param.getPackageName()))
+            dev.ohealth.bridge.earbuds.HonorEarbudsSource.install(this, param.getClassLoader());
+        if ("com.tencent.mm".equals(param.getPackageName())) dev.ohealth.bridge.scan.WeChatScanHook.install(this, param.getClassLoader());
+        if ("com.hihonor.hnmagicportal".equals(param.getPackageName())) dev.ohealth.bridge.scan.HonorPortalScan.install(this, param.getClassLoader());
+        if (dev.ohealth.bridge.scan.HonorShareScan.PACKAGE.equals(param.getPackageName())) dev.ohealth.bridge.scan.HonorShareScan.install(this,param.getClassLoader());
         installCamera(param.getPackageName(), param.getClassLoader(), param.getApplicationInfo());
         installAll(param.getPackageName(), param.getClassLoader(), param.getApplicationInfo(), "ready");
     }
 
     private void installCamera(String pkg, ClassLoader cl, android.content.pm.ApplicationInfo appInfo) {
-        if (!TARGET_PKG.equals(pkg) && !"com.android.camera".equals(pkg)) return;
+        if (!TARGET_PKG.equals(pkg) && !"com.android.camera".equals(pkg) && !"com.hihonor.camera".equals(pkg)) return;
         if (TARGET_PKG.equals(pkg) && (!Config.get().enabled || !Config.get().cameraSync)) return;
-        if ("com.android.camera".equals(pkg)) {
+        if ("com.android.camera".equals(pkg) || "com.hihonor.camera".equals(pkg)) {
             synchronized (HookEntry.class) {
                 if (sCameraScheduled) return;
                 sCameraScheduled = true;
@@ -350,6 +374,9 @@ public class HookEntry extends XposedModule {
      * 幂等。此时才允许加载 DND 相关类并安装 Hook。
      */
     private void onAppReady() {
+        if (Targets.appContext() != null) dev.ohealth.bridge.sleep.SleepSnoreBridge.install(this, Targets.appContext().getClassLoader());
+        if (isMainProcess()) dev.ohealth.bridge.scene.HonorSceneBridge.install(Targets.appContext());
+        if (isMainProcess()) dev.ohealth.bridge.mijia.WatchMijiaBridge.checkProvider(Targets.appContext());
         if (isMainProcess() && Config.get().batteryReminder) {
             try {
                 dev.ohealth.bridge.battery.BatteryReminder.install(Targets.appContext());
@@ -707,7 +734,7 @@ public class HookEntry extends XposedModule {
                     new Xp.MethodHook() {
                         @Override
                         protected Object before(XposedInterface.Chain chain) {
-                            boolean enable = Boolean.TRUE.equals(chain.getArg(0));
+                            boolean enable = Boolean.TRUE.equals(chain.getArg(chain.getArgs().size()==2?1:0));
                             return DndBridge.setDnd(enable) ? null : Xp.MethodHook.PROCEED;
                         }
                     });

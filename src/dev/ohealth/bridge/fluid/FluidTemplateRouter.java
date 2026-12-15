@@ -4,6 +4,8 @@
  */
 package dev.ohealth.bridge.fluid;
 
+import org.json.JSONObject;
+
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -123,6 +125,10 @@ final class FluidTemplateRouter {
         final String safeTitle = title == null ? "" : title.trim();
         final String safeBody = body == null ? "" : body.trim();
         final String all = safeTitle + " " + safeBody;
+
+        if (HonorCardFilter.music("", pkg, focus == null ? "" : focus.business)
+                || HonorCardFilter.placeholder(safeTitle, safeBody)
+                || (isMapApp(pkg) && HonorCardFilter.bareDistance(safeTitle, safeBody))) return null;
 
         // 0) 地图常驻占位通知（如 "高德地图正在持续为您导航"、"正在骑行导航"、"正在步行导航"）
         //    在所有分支之前直接忽略，避免误入公交/导航等流体云模板。
@@ -506,6 +512,35 @@ final class FluidTemplateRouter {
     // ------------------------------------------------------------------
     // 场景 3：公交 / 地铁出行与到站提醒
     // ------------------------------------------------------------------
+
+    static FluidTemplateSpec buildStructuredTransit(AmapSceneData trip, byte[] icon) {
+        JSONObject model = TransitPresentation.validate(trip.transitPresentation);
+        if (model == null) return null;
+        String station = model.optString("station"), line = model.optString("line");
+        String heading = model.optString("heading"), next = model.optString("next");
+        String detail = model.optString("detail"), eta = model.optString("eta"), state = model.optString("state");
+        FluidTemplateSpec spec = new FluidTemplateSpec("public-transit", "center:public-transit1");
+        int color = model.optInt("color", 0xff2692ee);
+        String title = station.isEmpty() ? heading : station;
+        String subtitle = line.isEmpty() ? heading : line + " · " + heading;
+        String info = next.isEmpty() ? detail : next + (detail.isEmpty() ? "" : " · " + detail);
+        spec.addText("B1", title).addText("C1", subtitle).addText("C2", info).addText("C3", eta);
+        spec.indicatorText = station.isEmpty() ? heading : heading + " · " + station;
+        spec.addText("B", spec.indicatorText).addImage("A1", icon, false).addImage("D1", icon, false);
+        spec.legacyB1 = title; spec.legacyC1 = subtitle; spec.legacyC2 = info; spec.defaultC = subtitle;
+        spec.setGradient(0xff123746, 0xff12202b);
+        String from = model.optString("start", "当前位置");
+        String to = model.optString("end", station);
+        if (!to.isEmpty()) {
+            String[] nodes = new String[]{shortSummary(from, 8), shortSummary(line.isEmpty() ? heading : line, 8), shortSummary(to, 8)};
+            spec.transitProcess = new FluidTemplateSpec.TransitProcessSpec(nodes,
+                    new int[]{color,color,color}, new boolean[]{false,false,"transfer".equals(state)},
+                    new int[]{0,1,2}, state.equals("ride") || state.equals("transfer") || state.equals("alight") ? 1 : 0,
+                    false, "transfer".equals(state));
+        }
+        spec.stateFingerprint = (state + "|" + station + "|" + heading).hashCode();
+        return spec;
+    }
 
     static FluidTemplateSpec buildPublicTransit(String pkg, String title, String body,
                                                 byte[] appIcon) {

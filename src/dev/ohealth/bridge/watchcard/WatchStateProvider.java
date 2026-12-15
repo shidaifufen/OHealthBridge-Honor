@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Binder;
 import android.util.Log;
 
 import java.util.ArrayList;
@@ -38,6 +39,7 @@ public class WatchStateProvider extends ContentProvider {
 
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
+        enforceCaller(method);
         Bundle out = new Bundle();
         if (prefs == null) {
             out.putBoolean("ok", false);
@@ -115,6 +117,15 @@ public class WatchStateProvider extends ContentProvider {
             if ("setFind".equals(method)) {
                 long ts = System.currentTimeMillis();
                 String want = arg == null ? "start" : arg;
+                if (!"start".equals(want) && !"stop".equals(want)) throw new IllegalArgumentException("Invalid find state");
+                String expected = extras == null ? "" : extras.getString("expected_mac", "");
+                if (!expected.isEmpty()) {
+                    Bundle current = readBattery(new Bundle(), null);
+                    if (!WatchCardStatus.same(expected, current.getString("mac", ""))
+                            || !WatchCardStatus.fresh(current.getInt("percent", -1), current.getLong("ts", 0), ts)) {
+                        out.putBoolean("ok", false); return out;
+                    }
+                }
                 String prevState = prefs.getString("find_state", "");
                 long prevTs = prefs.getLong("find_ts", 0L);
                 if (want.equals(prevState) && ts - prevTs < 800L) {
@@ -124,6 +135,7 @@ public class WatchStateProvider extends ContentProvider {
                     return out;
                 }
                 prefs.edit().putString("find_state", want)
+                        .putString("find_expected_mac", expected).putString("find_result", "pending")
                         .putLong("find_ts", ts).apply();
                 out.putBoolean("ok", true);
                 out.putLong("ts", ts);
@@ -142,7 +154,8 @@ public class WatchStateProvider extends ContentProvider {
                 }
                 boolean currentlyRinging = "start".equals(cur) && (now - prev) < 180000L;
                 String next = currentlyRinging ? "stop" : "start";
-                prefs.edit().putString("find_state", next).putLong("find_ts", now).apply();
+                prefs.edit().putString("find_state", next).putLong("find_ts", now)
+                        .putString("find_expected_mac", "").putString("find_result", "pending").apply();
                 out.putBoolean("ok", true);
                 out.putString("state", next);
                 out.putLong("ts", now);
@@ -152,6 +165,16 @@ public class WatchStateProvider extends ContentProvider {
                 out.putBoolean("ok", true);
                 out.putString("state", prefs.getString("find_state", ""));
                 out.putLong("ts", prefs.getLong("find_ts", 0L));
+                out.putString("expected_mac", prefs.getString("find_expected_mac", ""));
+                out.putString("result", prefs.getString("find_result", ""));
+                return out;
+            }
+            if ("setFindResult".equals(method)) {
+                long request = extras == null ? 0 : extras.getLong("ts", 0);
+                if (request > 0 && request == prefs.getLong("find_ts", 0L)) {
+                    prefs.edit().putString("find_result", arg == null ? "failed" : arg).apply();
+                    out.putBoolean("ok", true);
+                }
                 return out;
             }
             if ("claim".equals(method)) {
@@ -181,6 +204,27 @@ public class WatchStateProvider extends ContentProvider {
             out.putString("error", "unknown method " + method);
             return out;
         }
+    }
+
+    private void enforceCaller(String method) {
+        Context context = getContext();
+        if (context == null) throw new SecurityException("No context");
+        int uid = Binder.getCallingUid();
+        if (uid == android.os.Process.myUid()) return;
+        String[] packages = context.getPackageManager().getPackagesForUid(uid);
+        boolean health = false, center = false;
+        if (packages != null) for (String pkg : packages) {
+            if ("com.heytap.health".equals(pkg)) health = true;
+            if ("com.milink.service".equals(pkg) || "com.hihonor.controlcenter".equals(pkg)) center = true;
+        }
+        boolean writesHealth = "setBattery".equals(method) || "markOffline".equals(method)
+                || "setFindResult".equals(method) || "claim".equals(method);
+        boolean reads = "getBattery".equals(method) || "getBatteryTs".equals(method)
+                || "getFind".equals(method) || "ping".equals(method);
+        boolean find = "setFind".equals(method) || "toggleFind".equals(method);
+        if (health && (writesHealth || reads || find)) return;
+        if (center && (reads || find || "claim".equals(method))) return;
+        throw new SecurityException("Untrusted watch state caller");
     }
 
     private Bundle readBattery(Bundle out, String wantedMac) {

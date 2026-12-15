@@ -144,7 +144,14 @@ public final class FindWatchDispatcher {
         if (ts < MIN_TS - 2000L) {
             return;
         }
+        String expectedMac = cmd.getString("expected_mac", "");
+        if (!expectedMac.isEmpty() && (System.currentTimeMillis() - ts > 8000L
+                || !WatchCardStatus.same(expectedMac, currentAddress()))) {
+            sLastTs = ts; WatchState.findResult(ctx, ts, "connection_changed"); return;
+        }
         if (!Targets.isCurrentConnected() || resolveFindSender() == null) {
+            sLastTs = ts;
+            WatchState.findResult(ctx, ts, "disconnected");
             Xp.log(TAG, "FindWatch skipped: connected=" + Targets.isCurrentConnected()
                     + " sender=" + (resolveFindSender() != null));
             return;
@@ -154,7 +161,14 @@ public final class FindWatchDispatcher {
             return;
         }
         sLastTs = ts;
-        dispatch("start".equals(state), ts, source);
+        boolean sent = dispatch("start".equals(state), ts, source);
+        WatchState.findResult(ctx, ts, sent ? "sent" : "failed");
+    }
+
+    private static String currentAddress() {
+        Object manager = Targets.managerApi();
+        Object value = manager == null ? null : Xp.callMethod(manager, "getCurrentConnectId");
+        return value instanceof String ? (String)value : "";
     }
 
     private static Object resolveFindSender() {
@@ -240,16 +254,18 @@ public final class FindWatchDispatcher {
         if (sBg == null) {
             return;
         }
+        final String address = currentAddress();
         sAutoStopTask = new Runnable() {
             @Override
             public void run() {
-                dispatch(false, System.currentTimeMillis(), "auto-timeout");
+                if (Targets.isCurrentConnected() && WatchCardStatus.same(address, currentAddress()))
+                    dispatch(false, System.currentTimeMillis(), "auto-timeout");
             }
         };
         sBg.postDelayed(sAutoStopTask, AUTO_STOP_MS);
     }
 
-    private static void dispatch(boolean start, long ts, String source) {
+    private static boolean dispatch(boolean start, long ts, String source) {
         cancelAutoStop();
         int status = start ? 1 : 0;
         boolean ok = false;
@@ -273,20 +289,19 @@ public final class FindWatchDispatcher {
             Xp.log(TAG, "FindWatch channelA failed: " + t.getMessage());
         }
 
-        if (start && ok) {
-            scheduleAutoStop();
-        }
-
         if (!ok && start) {
             try {
                 byte[] payload = findWatchInfoPayload(1);
                 Object event = newEvent(SERVICE_ID_FIND_WATCH, CMD_FIND_WATCH_SYNC, payload);
                 boolean okB = sendEvent(event);
+                ok = okB;
                 Xp.log(TAG, "FindWatch channelB start=true result=" + okB);
             } catch (Throwable t) {
                 Xp.log(TAG, "FindWatch channelB failed: " + t.getMessage());
             }
         }
+        if (start && ok) scheduleAutoStop();
+        return ok;
     }
 
     private static int commandId() {

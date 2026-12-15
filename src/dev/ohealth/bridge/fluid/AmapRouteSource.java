@@ -24,11 +24,13 @@ public final class AmapRouteSource {
     private static final AtomicBoolean NATIVE_DRIVE_SEEN = new AtomicBoolean();
     private static final AtomicBoolean NATIVE_FOOT_RIDE_SEEN = new AtomicBoolean();
     private static int lastSourceStatus = -1;
+    private static boolean installed;
 
     private AmapRouteSource() {
     }
 
-    public static void install(XposedInterface framework) {
+    public static synchronized void install(XposedInterface framework) {
+        if (installed) return; installed = true;
         AmapSceneSource.install();
         observeNativeFormats();
         boolean simpleNotify = hookNotification(1, int.class, Notification.class);
@@ -76,6 +78,8 @@ public final class AmapRouteSource {
                                     && NATIVE_DRIVE_SEEN.compareAndSet(false, true)) {
                                 Xp.log(TAG, "native_drive_payload_seen");
                             }
+                            try { AmapSceneData trip = AmapNativeNavigation.drive(data); if (trip != null) AmapSceneSource.send(trip); }
+                            catch (ReflectiveOperationException | RuntimeException e) { Xp.log(TAG, "native_drive_forward_failed " + e.getClass().getSimpleName()); }
                             return result;
                         }
                     });
@@ -88,7 +92,7 @@ public final class AmapRouteSource {
             footRide = Xp.hookMethod(formatter, "a", new Class<?>[]{String.class}, new Xp.MethodHook() {
                 @Override
                 protected Object after(XposedInterface.Chain chain, Object result) {
-                    if (!NATIVE_FOOT_RIDE_SEEN.get() && result instanceof String) {
+                    if (result instanceof String) {
                         String payload = (String) result;
                         if (payload.length() <= 65536) {
                             try {
@@ -102,6 +106,9 @@ public final class AmapRouteSource {
                             }
                         }
                     }
+                    try { AmapSceneData trip = result instanceof String ? AmapNativeNavigation.footRide((String)result) : null;
+                        if (trip != null) AmapSceneSource.send(trip); }
+                    catch (ReflectiveOperationException | RuntimeException e) { Xp.log(TAG, "native_foot_forward_failed " + e.getClass().getSimpleName()); }
                     return result;
                 }
             });

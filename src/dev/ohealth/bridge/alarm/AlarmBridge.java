@@ -58,6 +58,7 @@ public final class AlarmBridge {
                 Notification n = sbn.getNotification();
                 String verdict = classify(sbn, n);
                 String key = sbn.getKey();
+                if (verdict.startsWith("IGNORE") && !TextUtils.equals(key, sForwardedKey)) return;
                 recordFingerprint(sbn, n, verdict);
                 recordCandidateForDiag(sbn, n);
                 Diag.record("phone_alarm_event", "POSTED verdict=" + verdict
@@ -140,7 +141,7 @@ public final class AlarmBridge {
                     return;
                 }
                 dev.ohealth.bridge.util.Diag.record("forward_step", "controller ok");
-                Object info = buildClockInfo(n, alarmTime, xiaomiClock ? 10 : 60);
+                Object info = buildClockInfo(n, alarmTime, snoozeMinutes(n));
                 Xp.findMethodExact(controller.getClass(), "alarmClockRing", info.getClass())
                         .invoke(controller, info);
                 Xp.log(TAG, "submitted ringing alarm to watch: " + key
@@ -168,6 +169,7 @@ public final class AlarmBridge {
                         && TextUtils.equals(sbn.getPackageName(), sClockPkg)
                         && (TextUtils.equals(key, sForwardedKey)
                             || TextUtils.equals(key, sNotificationKey));
+                if (!isFiring) return;
                 Diag.record("phone_alarm_event", "REMOVED key=" + key
                         + " isFiring=" + isFiring + " watchAction=" + sWatchAction
                         + " @" + System.currentTimeMillis());
@@ -345,6 +347,9 @@ public final class AlarmBridge {
         if (actions == 0) {
             return "IGNORE(no_actions)";
         }
+        // Honor replaces a ringing alarm with an ongoing, one-action snooze notice.
+        // n.when is its posting time, not the next ring time (e.g. "17:33 再响").
+        if (isSnoozeNotice(notificationText(n), actions, n.category)) return "PRE_ALARM(snoozed)";
         if (!Config.get().strictRinging) {
             return "FIRING(relaxed)";
         }
@@ -365,6 +370,24 @@ public final class AlarmBridge {
             return "FIRING(ong=" + ongoing + ",cat=" + n.category + ",act=" + actions + ")";
         }
         return "PRE_ALARM(single_action)";
+    }
+
+    static boolean isSnoozeNotice(String text, int actions, String category) {
+        if (actions > 1 || Notification.CATEGORY_ALARM.equals(category) || text == null) return false;
+        String value = text.toLowerCase(Locale.ROOT);
+        return value.contains("再响") || value.contains("稍后提醒") || value.contains("贪睡中")
+                || value.contains("snoozed") || value.contains("snoozing");
+    }
+
+    static int snoozeMinutes(Notification notification) {
+        // Notification action labels may include the user's configured snooze length.
+        if (notification.actions != null) for (Notification.Action action : notification.actions) {
+            String label = String.valueOf(action.title);
+            if (!(label.contains("稍后") || label.contains("贪睡") || label.toLowerCase(Locale.ROOT).contains("snooz"))) continue;
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d{1,2})\\s*(?:分钟|分|minutes?|mins?)", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(label);
+            if (m.find()) { int minutes = Integer.parseInt(m.group(1)); if (minutes >= 1 && minutes <= 60) return minutes; }
+        }
+        return 10;
     }
 
     private static boolean looksLikeUpcoming(String t) {

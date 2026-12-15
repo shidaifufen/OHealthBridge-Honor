@@ -14,6 +14,9 @@ final class AmapSceneData {
     final byte[] arrow;
     final String transitNodes;
     final int transitIndex;
+    final String navigationMode;
+    String transitPresentation = "";
+    String sourcePackage = "com.autonavi.minimap";
 
     AmapSceneData(int type, boolean end, String title, String body, int meters, int seconds, int percent) {
         this(type, end, title, body, meters, seconds, percent, null);
@@ -26,6 +29,11 @@ final class AmapSceneData {
 
     AmapSceneData(int type, boolean end, String title, String body, int meters, int seconds,
                   int percent, byte[] arrow, String transitNodes, int transitIndex) {
+        this(type, end, title, body, meters, seconds, percent, arrow, transitNodes, transitIndex, "");
+    }
+
+    AmapSceneData(int type, boolean end, String title, String body, int meters, int seconds,
+                  int percent, byte[] arrow, String transitNodes, int transitIndex, String navigationMode) {
         this.type = type;
         this.end = end;
         this.title = AmapFluidBridge.clean(title);
@@ -36,11 +44,12 @@ final class AmapSceneData {
         this.arrow = arrow == null || arrow.length == 0 ? null : arrow;
         this.transitNodes = transitNodes == null ? "" : transitNodes;
         this.transitIndex = transitIndex;
+        this.navigationMode = "walk".equals(navigationMode) || "bike".equals(navigationMode) ? navigationMode : "car";
     }
 
     static boolean supports(int type) {
         return type == AmapSceneSource.TRANSIT || type == AmapSceneSource.DRIVE
-                || type == AmapSceneSource.DRIVE_GLASS || isTaxi(type);
+                || type == AmapSceneSource.DRIVE_GLASS || type == AmapSceneSource.FOOT_RIDE || isTaxi(type);
     }
 
     static boolean isTaxi(int type) {

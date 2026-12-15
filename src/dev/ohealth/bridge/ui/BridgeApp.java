@@ -14,5 +14,10 @@ public class BridgeApp extends Application {
     public void onCreate() {
         super.onCreate();
         RemoteSettings.install();
+        // Android package visibility: grant only this relay URI to the known Health package.
+        // The provider still verifies the Binder UID and package for every call.
+        try { grantUriPermission("com.heytap.health", android.net.Uri.parse("content://dev.ohealth.bridge.health.mijia/relay"),
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+        catch (RuntimeException ignored) { /* Health may not be installed on this device. */ }
     }
 }

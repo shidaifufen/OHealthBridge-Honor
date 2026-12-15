@@ -87,8 +87,18 @@ public class Config {
         this.clockPackages = pkgs;
     }
 
+    public static boolean isAutoSnoreEnabled() {
+        try { return parseBool(new String(Files.readAllBytes(new File(CFG_FILE).toPath()), java.nio.charset.StandardCharsets.UTF_8), "auto_snore", false); }
+        catch (Exception e) { return false; }
+    }
+    public static String autoSnoreTrigger() {
+        try {String v=parseString(new String(Files.readAllBytes(new File(CFG_FILE).toPath()),java.nio.charset.StandardCharsets.UTF_8),"auto_snore_trigger","mode");return "asleep".equals(v)?"asleep":"mode";}
+        catch(Exception e){return "mode";}
+    }
+
     public static boolean defaultAmapFluidSync() {
-        return "xiaomi".equalsIgnoreCase(android.os.Build.MANUFACTURER);
+        return "xiaomi".equalsIgnoreCase(android.os.Build.MANUFACTURER)
+                || "honor".equalsIgnoreCase(android.os.Build.MANUFACTURER);
     }
 
     private static java.util.List<String> parsePkgs(String csv) {

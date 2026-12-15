@@ -33,6 +33,7 @@ public final class Targets {
     public static final int GEN_OLD = 0;
     public static final int GEN_NEW = 1;
     public static final int GEN_611 = 2;
+    public static final int GEN_613 = 3;
 
     private static volatile int sGen = -1;
 
@@ -48,7 +49,9 @@ public final class Targets {
             if (sGen >= 0) {
                 return sGen;
             }
-            if (hasClass("com.heytap.device.sleep.DoNotDisturbManager")) {
+            if (HealthInterfaceResolver.method("dnd_change")!=null || hasClass("vp.l") && hasClass("com.heytap.device.sleep.g")) {
+                sGen = GEN_613;
+            } else if (hasClass("com.heytap.device.sleep.DoNotDisturbManager")) {
                 sGen = GEN_OLD;
             } else if (hasClass("com.heytap.device.sleep.c") && hasClass("ft.n")) {
                 sGen = GEN_611;
@@ -87,6 +90,8 @@ public final class Targets {
 
     /** DoNotDisturbManager 或其混淆名 (com.heytap.device.sleep.d) */
     public static Class<?> dndManagerClass() throws ClassNotFoundException {
+        Method adaptive=HealthInterfaceResolver.method("dnd_init");if(adaptive!=null)return adaptive.getDeclaringClass();
+        if(gen()==GEN_613)return Xp.findClass("com.heytap.device.sleep.d");
         if (gen() == GEN_611) {
             return Xp.findClass("com.heytap.device.sleep.c");
         }
@@ -95,6 +100,8 @@ public final class Targets {
 
     /** DoNotDisturbRepository$Companion 或其混淆名 (com.heytap.device.sleep.e) */
     public static Class<?> dndRepoCompanionClass() throws ClassNotFoundException {
+        Method adaptive=HealthInterfaceResolver.method("dnd_read");if(adaptive!=null)return adaptive.getDeclaringClass();
+        if(gen()==GEN_613)return Xp.findClass("com.heytap.device.sleep.g");
         if (gen() == GEN_611) {
             return Xp.findClass("com.heytap.device.sleep.d");
         }
@@ -104,6 +111,8 @@ public final class Targets {
 
     /** DNDMsgProcessor 或其混淆名 (…receive.q); 手表 cmd109 勿扰上报入口 */
     public static Class<?> dndMsgProcessorClass() throws ClassNotFoundException {
+        Method adaptive=HealthInterfaceResolver.method("dnd_receive");if(adaptive!=null)return adaptive.getDeclaringClass();
+        if(gen()==GEN_613)return Xp.findClass("com.heytap.device.data.sporthealth.receive.q");
         if (gen() == GEN_611) {
             return Xp.findClass("com.heytap.device.data.sporthealth.receive.r");
         }
@@ -113,6 +122,7 @@ public final class Targets {
 
     /** isPhoneSupportDND(): 旧按名; 新 b() 静态, 0 参数且返回 boolean */
     public static Method dndIsPhoneSupportMethod(Class<?> companion) throws NoSuchMethodException {
+        if(HealthInterfaceResolver.method("dnd_read")!=null){Method selected=null;for(Method m:companion.getDeclaredMethods())if(Modifier.isStatic(m.getModifiers())&&m.getParameterCount()==0&&m.getReturnType()==boolean.class){if(selected!=null)throw new NoSuchMethodException("ambiguous DND support");selected=m;}if(selected!=null){selected.setAccessible(true);return selected;}}
         try {
             return Xp.findMethodExact(companion, "isPhoneSupportDND");
         } catch (Throwable ignored) {
@@ -122,6 +132,8 @@ public final class Targets {
 
     /** readDNDFromPhone(): 旧按名; 新 d() 静态, 0 参数返回 DNDProto$DoNotDisturb */
     public static Method dndReadPhoneMethod(Class<?> companion) throws NoSuchMethodException {
+        Method adaptive=HealthInterfaceResolver.method("dnd_read");if(adaptive!=null)return adaptive;
+        if(gen()==GEN_613)return companion.getDeclaredMethod("e");
         try {
             return Xp.findMethodExact(companion, "readDNDFromPhone");
         } catch (Throwable ignored) {
@@ -137,6 +149,8 @@ public final class Targets {
 
     /** changePhoneDND(Z): 旧按名; 新 a(Z) 静态, 单 boolean 参数且返回 void */
     public static Method dndChangePhoneMethod(Class<?> companion) throws NoSuchMethodException {
+        Method adaptive=HealthInterfaceResolver.method("dnd_change");if(adaptive!=null)return adaptive;
+        if(gen()==GEN_613)return companion.getDeclaredMethod("a",long.class,boolean.class);
         try {
             return Xp.findMethodExact(companion, "changePhoneDND", boolean.class);
         } catch (Throwable ignored) {
@@ -170,8 +184,9 @@ public final class Targets {
     public static boolean tryInitDnd() {
         try {
             Class<?> mgr = dndManagerClass();
+            Method adaptive=HealthInterfaceResolver.method("dnd_init");if(adaptive!=null){adaptive.invoke(null);return true;}
             if (isNewGen()) {
-                Method m = mgr.getDeclaredMethod("e");
+                Method m = mgr.getDeclaredMethod(gen()==GEN_613?"d":"e");
                 m.setAccessible(true);
                 m.invoke(null);
             } else {
@@ -215,6 +230,7 @@ public final class Targets {
      * HookEntry 负责按 gen 取参。
      */
     public static java.lang.reflect.Method deviceDndChangedMethod() throws NoSuchMethodException {
+        Method adaptive=HealthInterfaceResolver.method("dnd_device");if(adaptive!=null)return adaptive;
         Class<?> mgr;
         try {
             mgr = dndManagerClass();
@@ -245,6 +261,7 @@ public final class Targets {
 
     /** AlarmDataController 或其混淆名 (…clock.manager.d) */
     public static Class<?> alarmControllerClass() throws ClassNotFoundException {
+        Method adaptive=HealthInterfaceResolver.method("alarm_controller");if(adaptive!=null)return adaptive.getDeclaringClass();
         return pick("com.heytap.wearable.watch.clock.manager.AlarmDataController",
                 "com.heytap.wearable.watch.clock.manager.d");
     }
@@ -291,6 +308,8 @@ public final class Targets {
 
     /** DMHeytap (旧) / ys.n (新) — 静态字段 managerApi / devicePrimary 两代同名 */
     public static Class<?> dmHolderClass() throws ClassNotFoundException {
+        Class<?> adaptive=HealthInterfaceResolver.holder();if(adaptive!=null)return adaptive;
+        if(gen()==GEN_613)return Xp.findClass("vp.l");
         if (gen() == GEN_611) {
             return Xp.findClass("ft.n");
         }
@@ -333,10 +352,32 @@ public final class Targets {
             if (api != null) {
                 return api;
             }
-            return Xp.getObjectField(dp, "b");
+            api=Xp.getObjectField(dp, "b");
+            if(api!=null && uniqueMessageSender(api.getClass())!=null)return api;
+            Object selected=null;
+            for(java.lang.reflect.Field field:dp.getClass().getDeclaredFields()){
+                if(Modifier.isStatic(field.getModifiers())||field.isSynthetic())continue;
+                if(uniqueMessageSender(field.getType())==null)continue;
+                field.setAccessible(true);Object candidate=field.get(dp);
+                if(candidate==null)continue;
+                if(selected!=null&&selected!=candidate)return null;
+                selected=candidate;
+            }
+            return selected;
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    /** Unique typed transport, never choose a same-shaped method by declaration order. */
+    private static Method uniqueMessageSender(Class<?> type){
+        Method selected=null;
+        for(Method method:type.getMethods()){
+            Class<?>[] p=method.getParameterTypes();
+            if(Modifier.isStatic(method.getModifiers())||p.length!=1||!p[0].getName().equals("com.oplus.wearable.linkservice.sdk.common.MessageEvent")||method.getReturnType()!=boolean.class)continue;
+            if(selected!=null&&!selected.equals(method))return null;selected=method;
+        }
+        return selected;
     }
 
     /** sendMessage(MessageEvent): 旧按名, 新在通道类上找唯一 (MessageEvent) 参数方法 */
@@ -360,8 +401,11 @@ public final class Targets {
                 return !(r instanceof Boolean) || (Boolean) r;
             } catch (Throwable ignoredName) {
             }
+            Method typed=uniqueMessageSender(api.getClass());
+            if(typed!=null){typed.setAccessible(true);return Boolean.TRUE.equals(typed.invoke(api,evt));}
             Method best = null;
             int bestScore = -1;
+            boolean ambiguous=false;
             StringBuilder sigs = new StringBuilder();
             for (Class<?> c = api.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
                 for (Method m : c.getDeclaredMethods()) {
@@ -376,7 +420,7 @@ public final class Targets {
                         sigs.append(m.getName()).append('(').append(p[0].getSimpleName())
                                 .append(")->").append(m.getReturnType().getSimpleName());
                     }
-                    if (!p[0].isAssignableFrom(evtCls)) {
+                    if (Modifier.isStatic(m.getModifiers()) || p[0] != evtCls) {
                         continue;
                     }
                     int score = 1;
@@ -390,10 +434,15 @@ public final class Targets {
                     if (score > bestScore) {
                         bestScore = score;
                         best = m;
+                        ambiguous=false;
+                    } else if(score==bestScore&&best!=null&&!java.util.Arrays.equals(best.getParameterTypes(),m.getParameterTypes())){
+                        ambiguous=true;
+                    } else if(score==bestScore&&best!=null&&!best.getName().equals(m.getName())){
+                        ambiguous=true;
                     }
                 }
             }
-            if (best != null) {
+            if (best != null&&!ambiguous) {
                 best.setAccessible(true);
                 Object r = best.invoke(api, evt);
                 return !(r instanceof Boolean) || (Boolean) r;
@@ -416,6 +465,11 @@ public final class Targets {
 
     /** App 全局 Context: 旧 GlobalApplicationHolder.getAppContext() / 新 base.base.m.a() 静态 */
     public static Context appContext() {
+        // The Android process context survives vendor holder renaming and is available after attach.
+        try {
+            Object c=Xp.callStaticMethod(Class.forName("android.app.ActivityThread"),"currentApplication");
+            if(c instanceof Context && "com.heytap.health".equals(((Context)c).getPackageName()))return (Context)c;
+        } catch(Throwable ignored) {}
         try {
             Class<?> holder = Xp.findClass("com.heytap.health.base.base.GlobalApplicationHolder");
             Object c = Xp.callStaticMethod(holder, "getAppContext");
@@ -425,7 +479,7 @@ public final class Targets {
         } catch (Throwable ignoredOld) {
         }
         try {
-            Class<?> m = Xp.findClass(gen() == GEN_611
+            Class<?> m = Xp.findClass(gen()==GEN_613?"com.heytap.health.base.base.n":gen() == GEN_611
                     ? "com.badlogic.gdx.scenes.scene2d.ui.s" : "com.heytap.health.base.base.m");
             Object c = Xp.getStaticObjectField(m, "a");
             if (!(c instanceof Context) && gen() != GEN_611) {

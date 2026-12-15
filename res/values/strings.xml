@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">OHealthBridge</string>
     <string name="xposed_description">在非 OPPO 手机上启用 OPPO 手表的勿扰与闹钟同步</string>
+<string name="shortcut_scan">微信扫一扫</string>
 </resources>

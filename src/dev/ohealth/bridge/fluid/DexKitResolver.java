@@ -39,7 +39,7 @@ import dev.ohealth.bridge.Xp;
 final class DexKitResolver {
 
     private static final String TAG = "OHealthBridge.Fluid";
-    private static final String PREF_NAME = "ohealth_fluid_dexkit_cache_v1";
+    private static final String PREF_NAME = "ohealth_fluid_dexkit_cache_v3";
 
     private static volatile boolean sLibAttempted = false;
     private static volatile boolean sLibLoaded = false;
@@ -216,14 +216,28 @@ final class DexKitResolver {
         final long ver = getVersionCode(ctx, pkg);
         final SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         final String verKey = "ver_" + pkg;
-        if (ver > 0 && sp.getLong(verKey, -1L) == ver) {
+        final String apkPath = getApkPath(ctx, pkg);
+        final java.io.File apk=apkPath==null?null:new java.io.File(apkPath);
+        final String stamp=apk==null?"":apk.length()+":"+apk.lastModified();
+        if (ver > 0 && sp.getLong(verKey, -1L) == ver && stamp.equals(sp.getString("stamp_"+pkg,""))) {
             loadCachedMap(sp, pkg, result);
-            if (!result.isEmpty()) {
+            boolean valid=true;
+            for(Map.Entry<String,TargetMethod> entry:result.entrySet()){
+                if(entry.getKey().equals("config_center_cls")){
+                    try{Class.forName(entry.getValue().className,false,ctx.getClassLoader());}catch(Throwable e){valid=false;}
+                    continue;
+                }
+                Method cached=entry.getKey().equals("convert_fluid_new")?loadMethod(ctx.getClassLoader(),entry.getValue(),
+                    classFor(ctx,"com.heytap.health.watch.notification.HealthNotificationBean"),android.os.Bundle.class,
+                    classFor(ctx,"com.heytap.health.watch.notification.ParsedNotificationProto$Builder")):loadMethod(ctx.getClassLoader(),entry.getValue(),android.os.Bundle.class);
+                if(cached==null){valid=false;break;}
+            }
+            if (!result.isEmpty()&&valid) {
                 Xp.log(TAG, "[DEXKIT] OHealth cache hit (ver=" + ver + ", entries=" + result.size() + ")");
                 return result;
             }
+            result.clear();
         }
-        final String apkPath = getApkPath(ctx, pkg);
         if (apkPath == null || !ensureLibLoaded()) {
             return result;
         }
@@ -239,9 +253,14 @@ final class DexKitResolver {
             putIfFound(result, "do_remove", findMethod(bridge,
                     MethodMatcher.create().paramTypes("android.os.Bundle")
                             .usingStrings("NTF_FluidInjector", "remove: card id missing")));
-            putIfFound(result, "convert_fluid_new", findMethod(bridge,
-                    MethodMatcher.create().paramCount(3)
-                            .usingStrings("ALL_STEPS", "KEY_D12_IMAGE", "key_process_transit_node_names")));
+            MethodMatcher converterTypes=MethodMatcher.create().returnType("com.oplus.wearable.linkservice.sdk.common.MessageEvent").paramTypes("com.heytap.health.watch.notification.HealthNotificationBean",
+                            "android.os.Bundle", "com.heytap.health.watch.notification.ParsedNotificationProto$Builder");
+            TargetMethod converter=findMethod(bridge,
+                    MethodMatcher.create().returnType("com.oplus.wearable.linkservice.sdk.common.MessageEvent").paramTypes("com.heytap.health.watch.notification.HealthNotificationBean",
+                            "android.os.Bundle", "com.heytap.health.watch.notification.ParsedNotificationProto$Builder")
+                            .usingStrings("ALL_STEPS"));
+            if(converter==null)converter=findMethod(bridge,converterTypes);
+            putIfFound(result,"convert_fluid_new",converter);
             final ClassData cfgCls = findClass(bridge,
                     ClassMatcher.create().usingStrings(
                             "com.baidu.BaiduMap", "com.autonavi.minimap", "com.sdu.didi.psnger"));
@@ -251,6 +270,7 @@ final class DexKitResolver {
 
             if (!result.isEmpty() && ver > 0) {
                 saveCachedMap(sp, pkg, ver, result);
+                sp.edit().putString("stamp_"+pkg,stamp).apply();
             }
             Xp.log(TAG, "[DEXKIT] OHealth scan done: resolved " + result.size() + " targets");
         } catch (Throwable t) {
@@ -270,8 +290,7 @@ final class DexKitResolver {
                     final Method m = cls.getDeclaredMethod(tm.methodName, paramTypes);
                     m.setAccessible(true);
                     return m;
-                } catch (NoSuchMethodException ignored) {
-                }
+                } catch (NoSuchMethodException ignored) { return null; }
             }
             for (Method m : cls.getDeclaredMethods()) {
                 if (m.getName().equals(tm.methodName)) {
@@ -283,6 +302,7 @@ final class DexKitResolver {
         }
         return null;
     }
+    private static Class<?> classFor(Context context,String name){try{return Class.forName(name,false,context.getClassLoader());}catch(Throwable e){return Void.class;}}
 
     private static TargetMethod findMethod(DexKitBridge bridge, MethodMatcher matcher) {
         try {

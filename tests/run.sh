@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SDK="${ANDROID_HOME:-$ROOT/../toolchain/sdk}"
+ANDROID_JAR="$SDK/platforms/${ANDROID_PLATFORM:-android-35}/android.jar"
+CLASSES="$ROOT/build/obj"
+TEST_CLASSES="$ROOT/build/tests"
+[ -f "$ANDROID_JAR" ] || { echo "Android platform jar missing; set ANDROID_HOME" >&2; exit 1; }
+[ -d "$CLASSES" ] || { echo "Run bash build.sh first" >&2; exit 1; }
+mkdir -p "$TEST_CLASSES"
+tests=(
+ dev.ohealth.bridge.HealthInterfaceResolverTest
+ dev.ohealth.bridge.fluid.HonorMilestoneTrackerTest
+ dev.ohealth.bridge.fluid.HonorCardFilterTest
+ dev.ohealth.bridge.installer.InstallTargetTest
+ dev.ohealth.bridge.sleep.SnoreSessionTest
+ dev.ohealth.bridge.watchcard.WatchCardStatusTest
+ dev.ohealth.bridge.widget.ResponsiveWidgetTest
+ dev.ohealth.bridge.battery.ChargeCycleTest
+)
+sources=()
+for test in "${tests[@]}"; do sources+=("$ROOT/tests/${test//.//}.java"); done
+javac -encoding UTF-8 -cp "$CLASSES:$ANDROID_JAR" -d "$TEST_CLASSES" "${sources[@]}"
+for test in "${tests[@]}"; do java -cp "$TEST_CLASSES:$CLASSES:$ANDROID_JAR" "$test"; done

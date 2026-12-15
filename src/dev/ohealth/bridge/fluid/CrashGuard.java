@@ -33,12 +33,15 @@ final class CrashGuard {
     }
 
     private static void hookStartActivity(XposedInterface xp) {
+        int count = 0;
+        for (Method method : Activity.class.getDeclaredMethods()) {
+            if (!(method.getName().equals("startActivity") || method.getName().equals("startActivityForResult"))) continue;
+            Class<?>[] params = method.getParameterTypes();
+            if (params.length == 0 || params[0] != Intent.class) continue;
         try {
-            final Method startActivity = Activity.class.getDeclaredMethod(
-                    "startActivity", Intent.class);
-            startActivity.setAccessible(true);
+            method.setAccessible(true);
 
-            xp.hook(startActivity).intercept(new XposedInterface.Hooker() {
+            xp.hook(method).intercept(new XposedInterface.Hooker() {
                 @Override
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
                     final Object intentArg = chain.getArg(0);
@@ -55,18 +58,26 @@ final class CrashGuard {
                     final Context ctx = self instanceof Activity
                             ? ((Activity) self).getApplicationContext()
                             : OHealthCompat.appContext();
+                    if (ctx != null && intent.resolveActivity(ctx.getPackageManager()) != null) {
+                        return chain.proceed();
+                    }
 
                     Xp.log(TAG, "[GUARD] blocked jump to absent component: " + intent.getAction()
                             + " (" + intent.getPackage() + ")");
 
-                    notifyUnavailable(ctx, intent);
+                    if (self instanceof Activity && android.os.Build.VERSION.SDK_INT >= 34
+                            && android.os.Build.MANUFACTURER.equalsIgnoreCase("HONOR")) {
+                        HonorFluidSettings.showMissingSettings((Activity) self, intent);
+                    } else notifyUnavailable(ctx, intent);
                     return null;
                 }
             });
-            Xp.log(TAG, "hooked guard    : Activity#startActivity");
+            count++;
         } catch (Throwable t) {
             Xp.log(TAG, "SKIP Activity#startActivity: " + t.getClass().getSimpleName());
         }
+        }
+        Xp.log(TAG, "hooked activity guards: " + count);
     }
 
     private static boolean isNotifyMgrIntent(Intent intent) {

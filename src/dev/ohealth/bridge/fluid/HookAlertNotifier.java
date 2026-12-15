@@ -34,6 +34,11 @@ final class HookAlertNotifier {
     }
 
     static void notifyIfFailed(Context ctx, String appLabel, String pkg, List<String> failedHooks) {
+        if(ctx!=null&&failedHooks!=null&&failedHooks.isEmpty()){
+            NotificationManager nm=ctx.getSystemService(NotificationManager.class);
+            if(nm!=null)nm.cancel(NOTIF_ID_BASE+(Math.abs(pkg.hashCode())%100));
+            return;
+        }
         if (ctx == null || failedHooks == null || failedHooks.isEmpty()) {
             return;
         }

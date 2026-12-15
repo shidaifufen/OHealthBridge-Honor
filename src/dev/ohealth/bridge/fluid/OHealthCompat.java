@@ -41,6 +41,7 @@ final class OHealthCompat {
     static final String[] CONVERTER_WORKER_CLASSES = {
             "com.heytap.health.watch.notification.impl.transceiver.convert.ConverterWorker",
             "jg0.f",
+            "dd0.f",
     };
 
     private static volatile Map<String, DexKitResolver.TargetMethod> sDexKitTargets;
@@ -77,16 +78,24 @@ final class OHealthCompat {
     static Method resolveConvertFluidNew(ClassLoader cl) {
         final Class<?> conv = findFirstClass(cl, CONVERTER_WORKER_CLASSES);
         if (conv != null) {
+            Method selected=null;
             for (Method m : conv.getDeclaredMethods()) {
                 if (("convertFluidNew".equals(m.getName()) || "f".equals(m.getName()))
-                        && m.getParameterCount() == 3) {
-                    m.setAccessible(true);
-                    return m;
+                        && m.getReturnType().getName().equals("com.oplus.wearable.linkservice.sdk.common.MessageEvent")
+                        && m.getParameterCount() == 3 && m.getParameterTypes()[1] == Bundle.class
+                        && m.getParameterTypes()[0].getName().endsWith("HealthNotificationBean")
+                        && m.getParameterTypes()[2].getName().contains("ParsedNotificationProto$Builder")) {
+                    if(selected!=null){selected=null;break;}
+                    selected=m;
                 }
             }
+            if(selected!=null){selected.setAccessible(true);return selected;}
         }
         final DexKitResolver.TargetMethod tm = dexKitTargets().get("convert_fluid_new");
-        return DexKitResolver.loadMethod(cl, tm);
+        try{return DexKitResolver.loadMethod(cl, tm,
+            Class.forName("com.heytap.health.watch.notification.HealthNotificationBean",false,cl),Bundle.class,
+            Class.forName("com.heytap.health.watch.notification.ParsedNotificationProto$Builder",false,cl));}
+        catch(ClassNotFoundException e){return null;}
     }
 
     static Class<?> findFirstClass(ClassLoader cl, String... classNames) {

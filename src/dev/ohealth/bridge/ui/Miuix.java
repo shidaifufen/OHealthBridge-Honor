@@ -238,6 +238,16 @@ public final class Miuix {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         return pair;
     }
+    public static LinearLayout actionGrid(Context c, Button... buttons) {
+        for(Button button:buttons){button.setMinHeight(dp(c,56));button.setMinimumHeight(dp(c,56));button.setMaxLines(2);button.setGravity(Gravity.CENTER);button.setEllipsize(android.text.TextUtils.TruncateAt.END);}
+        LinearLayout group=new LinearLayout(c);group.setOrientation(LinearLayout.VERTICAL);
+        boolean one=c.getResources().getConfiguration().screenWidthDp<340||c.getResources().getConfiguration().fontScale>1.3f;
+        for(int i=0;i<buttons.length;i+=one?1:2){
+            if(one||i+1>=buttons.length){LinearLayout row=new LinearLayout(c);row.setPadding(dp(c,16),dp(c,4),dp(c,16),dp(c,8));row.addView(buttons[i],new LinearLayout.LayoutParams(-1,-2));group.addView(row);}
+            else group.addView(buttonPair(c,buttons[i],buttons[i+1]));
+        }
+        return group;
+    }
 
     /* ---------------- 自绘开关 ---------------- */
 

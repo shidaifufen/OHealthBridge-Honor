@@ -40,6 +40,7 @@ final class FluidSettingsGate {
     }
 
     static void install(ClassLoader cl, XposedInterface xp) {
+        HonorFluidSettings.install(cl, xp);
         hookLoadData(cl, xp);
         hookSwitches(cl, xp);
         hookTransport(cl, xp);

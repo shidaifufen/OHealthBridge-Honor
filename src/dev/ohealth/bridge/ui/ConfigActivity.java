@@ -216,6 +216,28 @@ public class ConfigActivity extends Activity {
                     }
                 }));
         Miuix.addDivider(this, cardFn);
+        Button commute = Miuix.button(this, "通勤路线");
+        commute.setOnClickListener(v -> startActivity(new android.content.Intent(this, dev.ohealth.bridge.commute.CommuteRoutesActivity.class)));
+        cardFn.addView(homeSwitchRow("☾", "自动鼾声监测", "使用健康原生录音，需麦克风权限；通话时不启动。保存后生效。",
+                uiPrefs.getBoolean("auto_snore", false), new Miuix.SwitchRowListener() {
+                    public void onChanged(boolean checked) { uiPrefs.edit().putBoolean("auto_snore", checked).apply(); }
+                }));
+        android.widget.RadioGroup snoreTriggers=new android.widget.RadioGroup(this);snoreTriggers.setOrientation(android.widget.RadioGroup.VERTICAL);snoreTriggers.setPadding(Miuix.dp(this,16),0,Miuix.dp(this,16),Miuix.dp(this,12));
+        android.widget.RadioButton byMode=new android.widget.RadioButton(this);byMode.setId(0x5331);byMode.setText("进入睡眠模式时录音");snoreTriggers.addView(byMode);
+        android.widget.RadioButton bySleep=new android.widget.RadioButton(this);bySleep.setId(0x5332);bySleep.setText("手表确认实际入睡后录音");snoreTriggers.addView(bySleep);
+        byMode.setTextColor(Miuix.textMain(this));bySleep.setTextColor(Miuix.textMain(this));
+        byMode.setButtonTintList(android.content.res.ColorStateList.valueOf(Miuix.accent(this)));bySleep.setButtonTintList(android.content.res.ColorStateList.valueOf(Miuix.accent(this)));
+        snoreTriggers.check("asleep".equals(uiPrefs.getString("auto_snore_trigger","mode"))?0x5332:0x5331);
+        snoreTriggers.setOnCheckedChangeListener((g,id)->uiPrefs.edit().putString("auto_snore_trigger",id==0x5332?"asleep":"mode").apply());cardFn.addView(snoreTriggers);
+        cardFn.addView(Miuix.noteRow(this,"实际入睡模式等待手表的实时睡眠状态；识别可能延迟。没有确认入睡就不录音，醒来后停止。选择后点底部保存。"));
+        Button earbuds = Miuix.button(this, "耳机控制");
+        earbuds.setOnClickListener(v -> startActivity(new android.content.Intent(this, dev.ohealth.bridge.earbuds.EarbudsActivity.class)));
+        Button installer=Miuix.button(this,"手表应用安装");
+        installer.setOnClickListener(v->startActivity(new android.content.Intent(this,dev.ohealth.bridge.installer.WatchInstallerActivity.class)));
+        Button localChecks = Miuix.button(this, "适配自检");
+        localChecks.setOnClickListener(v -> startActivity(new android.content.Intent(this, LocalDiagnosticsActivity.class)));
+        cardFn.addView(Miuix.actionGrid(this,commute,earbuds,installer,localChecks));
+        Miuix.addDivider(this, cardFn);
         cardFn.addView(homeSwitchRow("▣", "手机充满电提醒", "充满电时在手表上提醒",
                 vBattery[0], new Miuix.SwitchRowListener() {
                     public void onChanged(boolean checked) {
@@ -258,7 +280,9 @@ public class ConfigActivity extends Activity {
                 }));
         cardFn.addView(audioSubContainer);
         Miuix.addDivider(this, cardFn);
-        cardFn.addView(homeSwitchRow("◫", "融合设备中心手表卡", "在小米融合设备中心显示手表电量与查找手表",
+        cardFn.addView(homeSwitchRow("◫", "融合设备中心手表卡",
+                "HONOR".equalsIgnoreCase(android.os.Build.MANUFACTURER)
+                        ? "在荣耀设备中心显示手表电量与查找手表" : "在小米融合设备中心显示手表电量与查找手表",
                 vWatchCard[0], new Miuix.SwitchRowListener() {
                     public void onChanged(boolean checked) {
                         vWatchCard[0] = checked;
@@ -597,6 +621,8 @@ public class ConfigActivity extends Activity {
         // 目标 prefs XML（SharedPreferences 格式）
         StringBuilder x = new StringBuilder();
         x.append("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n");
+        x.append("    <boolean name=\"auto_snore\" value=\"").append(uiPrefs.getBoolean("auto_snore", false)).append("\" />\n");
+        x.append("    <string name=\"auto_snore_trigger\">").append("asleep".equals(uiPrefs.getString("auto_snore_trigger","mode"))?"asleep":"mode").append("</string>\n");
         x.append("    <boolean name=\"enabled\" value=\"").append(enabled).append("\" />\n");
         x.append("    <boolean name=\"dnd_sync\" value=\"").append(dnd).append("\" />\n");
         x.append("    <boolean name=\"alarm_sync\" value=\"").append(alarm).append("\" />\n");
@@ -721,7 +747,9 @@ public class ConfigActivity extends Activity {
                         "am force-stop com.android.incallui && (pkill -x com.android.incallui 2>/dev/null || true)",
                         20L).success;
                 boolean milinkStopped = !watchCardChanged || SuShell.exec(
-                        "am force-stop com.milink.service && (pkill -x com.milink.service 2>/dev/null || true)",
+                        "HONOR".equalsIgnoreCase(android.os.Build.MANUFACTURER)
+                                ? "am force-stop com.hihonor.controlcenter"
+                                : "am force-stop com.milink.service && (pkill -x com.milink.service 2>/dev/null || true)",
                         20L).success;
 
                 // 无论远端是否可用都同步本地镜像，供界面回显；

@@ -1,0 +1,41 @@
+package dev.ohealth.bridge.fluid;
+
+import org.json.JSONObject;
+
+/** Only navigation instruction fields cross IPC; no destinations, coordinates, or account fields. */
+final class AmapNativeNavigation {
+    static AmapSceneData footRide(String payload) {
+        if (payload == null || payload.length() > AmapSceneSource.MAX_PAYLOAD) return null;
+        try {
+            JSONObject root = new JSONObject(payload), body = root.optJSONObject("eventBody");
+            if (body == null) return null;
+            if (root.optInt("eventType", -1) == 2) return AmapSceneData.end(AmapSceneSource.FOOT_RIDE);
+            String title = clean(body.optString("first_desc")), detail = clean(body.optString("second_desc"));
+            String turn = turn(body.optString("icon"));
+            if (!turn.isEmpty() && FluidTemplateRouter.turnLabel(title + " " + detail).isEmpty()) title = (title + " " + turn).trim();
+            if (title.isEmpty()) { title = detail; detail = ""; }
+            if (title.isEmpty()) return null;
+            int total = body.optInt("route_total_dist", -1), meters = body.optInt("route_remain_dist", -1);
+            return new AmapSceneData(AmapSceneSource.FOOT_RIDE, false, title, detail, meters,
+                    body.optInt("route_remain_time", -1), AmapRouteSource.routeProgress(total, meters),
+                    null, "", -1, body.optInt("route_type", 0) == 1 ? "bike" : "walk");
+        } catch (org.json.JSONException e) { return null; }
+    }
+    static AmapSceneData drive(JSONObject root) {
+        JSONObject body = root == null ? null : root.optJSONObject("intentEntity");
+        if (body == null) return null;
+        String distance = clean(body.optString("distance")), unit = clean(body.optString("distanceUnit"));
+        String operation = clean(body.optString("operation")), subtitle = clean(body.optString("subTitle"));
+        if (distance.isEmpty() || operation.isEmpty()) return null;
+        return new AmapSceneData(AmapSceneSource.DRIVE, false, distance + unit + " " + operation,
+                subtitle, -1, -1, -1);
+    }
+    private static String clean(String value) { return HonorCapsuleSource.text(value); }
+    private static String turn(String icon) {
+        if (icon.contains("turn_left_diagonal")) return "左前方";
+        if (icon.contains("turn_right_diagonal")) return "右前方";
+        if (icon.contains("turn_left")) return "左转";
+        if (icon.contains("turn_right")) return "右转";
+        return "";
+    }
+}

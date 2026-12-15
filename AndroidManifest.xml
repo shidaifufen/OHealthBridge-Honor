@@ -1,13 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.ohealth.bridge"
-    android:versionCode="101"
-    android:versionName="2.94.2">
+    android:versionCode="123"
+    android:versionName="2.94.2-honor.22">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28" />
 
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <queries>
+        <package android:name="com.tencent.mm" />
+        <package android:name="com.hihonor.android.internal.app" />
+        <package android:name="com.hihonor.audioaccessorymanager" />
+        <package android:name="com.github.u5151561.trackr" />
+        <package android:name="io.github.mangi.mijiadirect" />
+        <package android:name="dev.ohealth.watchlocal" />
+        <package android:name="com.heytap.health" />
+    </queries>
+
+    <permission android:name="dev.ohealth.bridge.permission.WATCH_VOICE" android:protectionLevel="signature" />
+
     <application
         android:name="dev.ohealth.bridge.ui.BridgeApp"
+        android:icon="@mipmap/ic_bridge" android:roundIcon="@mipmap/ic_bridge"
         android:label="@string/app_name"
         android:allowBackup="false">
 
@@ -31,9 +46,34 @@
             android:authorities="dev.ohealth.bridge.watch.state"
             android:exported="true" />
 
+        <provider android:name="dev.ohealth.bridge.mijia.WatchVoiceProvider" android:authorities="dev.ohealth.bridge.watch.voice" android:exported="true" android:permission="dev.ohealth.bridge.permission.WATCH_VOICE" />
+        <provider android:name="dev.ohealth.bridge.mijia.HealthMijiaProvider" android:authorities="dev.ohealth.bridge.health.mijia" android:exported="true" android:grantUriPermissions="true" />
+
+        <activity android:name="dev.ohealth.bridge.earbuds.EarbudsActivity" android:icon="@mipmap/ic_earbuds" android:exported="false" android:theme="@android:style/Theme.DeviceDefault.DayNight" />
+        <provider android:name="dev.ohealth.bridge.earbuds.EarbudsProvider" android:authorities="dev.ohealth.bridge.earbuds" android:exported="true" />
+        <receiver android:name="dev.ohealth.bridge.earbuds.EarbudsWidget" android:exported="false" android:label="原生耳机控制" android:icon="@mipmap/ic_earbuds">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/earbuds_widget" />
+        </receiver>
+        <activity android:name="dev.ohealth.bridge.scan.ScanShareActivity" android:exported="true" android:label="微信扫一扫" android:icon="@mipmap/ic_scan" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            <intent-filter><action android:name="android.intent.action.SEND" /><category android:name="android.intent.category.DEFAULT" /><data android:mimeType="image/*" /></intent-filter>
+        </activity>
+        <provider android:name="dev.ohealth.bridge.scan.ScanShareProvider" android:authorities="dev.ohealth.bridge.scan" android:exported="true" />
+        <provider android:name="dev.ohealth.bridge.commute.CommuteProvider" android:authorities="dev.ohealth.bridge.commute" android:exported="true" />
+        <activity android:name="dev.ohealth.bridge.commute.CommuteRoutesActivity" android:exported="true" android:label="通勤路线" android:icon="@mipmap/ic_commute" android:theme="@android:style/Theme.DeviceDefault.DayNight" />
+        <receiver android:name="dev.ohealth.bridge.commute.CommuteWidget" android:exported="false" android:label="通勤路线" android:icon="@mipmap/ic_commute">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/commute_widget" />
+        </receiver>
+        <activity android:name="dev.ohealth.bridge.ui.LocalDiagnosticsActivity" android:exported="false" />
+        <activity android:name="dev.ohealth.bridge.installer.WatchInstallerActivity" android:exported="true" android:label="安装到手表" android:icon="@mipmap/ic_bridge" android:theme="@android:style/Theme.DeviceDefault.DayNight">
+            <intent-filter><action android:name="android.intent.action.SEND"/><action android:name="android.intent.action.SEND_MULTIPLE"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="application/vnd.android.package-archive"/></intent-filter>
+        </activity>
+
         <activity
             android:name="dev.ohealth.bridge.ui.ConfigActivity"
             android:exported="true">
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

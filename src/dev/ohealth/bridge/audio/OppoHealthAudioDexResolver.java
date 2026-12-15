@@ -19,7 +19,7 @@ import io.github.libxposed.api.XposedModule;
 
 final class OppoHealthAudioDexResolver {
 
-    private static final String SCHEMA_VERSION = "1";
+    private static final String SCHEMA_VERSION = "3";
     private static final String CACHE_FILE_NAME = "ohealth_bridge_audio_dexkit.properties";
     private static final String TELECOM_PACKAGE = "com.heytap.health.telecom";
 
@@ -49,7 +49,7 @@ final class OppoHealthAudioDexResolver {
         String telecomOnceStubClass = "com.heytap.health.telecom.TelecomOnceApiProvider$binder$2$1";
     }
 
-    static Targets resolve(XposedModule module, ApplicationInfo appInfo) {
+    static Targets resolve(XposedModule module, ApplicationInfo appInfo,ClassLoader loader) {
         if (appInfo == null || appInfo.sourceDir == null) {
             module.log(Log.WARN, AudioBridgeConstants.TAG, "DexKit: ApplicationInfo/sourceDir is null, using fallback");
             return new Targets();
@@ -60,14 +60,36 @@ final class OppoHealthAudioDexResolver {
         File cacheFile = getCacheFile(appInfo);
 
         Targets cached = readCache(cacheFile, apkStamp);
-        if (cached != null) {
+        if (cached != null && validates(cached,loader)) {
             module.log(Log.INFO, AudioBridgeConstants.TAG, "DexKit: loaded cached targets for stamp=" + apkStamp);
             return cached;
         }
 
         Targets resolved = runDexKitScan(module, appInfo.sourceDir);
-        writeCache(module, cacheFile, apkStamp, resolved);
+        if(validates(resolved,loader))writeCache(module, cacheFile, apkStamp, resolved);
+        else module.log(Log.WARN,AudioBridgeConstants.TAG,"DexKit: incomplete audio interfaces; individual hooks will validate, cache not reused");
         return resolved;
+    }
+    private static boolean validates(Targets t,ClassLoader loader){
+        try{
+            Class<?> support=Class.forName(t.supportClass,false,loader);boolean meta=false;
+            for(java.lang.reflect.Method m:support.getDeclaredMethods()){
+                Class<?>[] p=m.getParameterTypes();
+                if(m.getName().equals(t.supportMetaMethod)&&m.getReturnType()==boolean.class&&p.length==3&&android.content.Context.class.isAssignableFrom(p[0])&&p[1]==String.class&&p[2]==String.class)meta=true;
+            }
+            if(!meta||support.getDeclaredMethod(t.supportHfpMethod).getReturnType()!=boolean.class)return false;
+            if(Class.forName(t.abilityClass,false,loader).getDeclaredMethod(t.abilityAudioSwitchMethod).getReturnType()!=boolean.class)return false;
+            java.lang.reflect.Method bridge=Class.forName(t.bridgeClass,false,loader).getDeclaredMethod(t.bridgeSendMethod,android.content.Context.class,android.os.Bundle.class);
+            if(bridge.getReturnType()!=void.class)return false;
+            Class<?> utils=Class.forName(t.telecomUtilsClass,false,loader);int senders=0;
+            for(java.lang.reflect.Method m:utils.getDeclaredMethods())if(m.getName().equals(t.sendAudioSwitchMethod)&&m.getReturnType()==void.class&&m.getParameterCount()==1&&android.content.Context.class.isAssignableFrom(m.getParameterTypes()[0]))senders++;
+            if(senders!=1)return false;
+            Class<?> companion=Class.forName(t.companionClass,false,loader);
+            java.lang.reflect.Method api=companion.getDeclaredMethod(t.companionGetApiMethod,companion);
+            if(!java.lang.reflect.Modifier.isStatic(api.getModifiers())||!api.getReturnType().getName().equals("com.heytap.health.telecom.aidl.ITelecomSyncOnce"))return false;
+            Class.forName(t.telecomOnceStubClass,false,loader).getDeclaredMethod("sendCallAudioState",android.telecom.CallAudioState.class,int.class);
+            return true;
+        }catch(Throwable e){return false;}
     }
 
     private static boolean ensureNativeLoaded(XposedModule module) {
@@ -129,9 +151,12 @@ final class OppoHealthAudioDexResolver {
                         MethodMatcher.create()
                                 .declaredClass(targets.supportClass)
                                 .returnType(boolean.class)
-                                .paramTypes(ContextWrapper.class, String.class, String.class));
+                                .paramTypes("android.content.Context", "java.lang.String", "java.lang.String"));
                 if (supportMeta != null) {
                     targets.supportMetaMethod = supportMeta.getMethodName();
+                } else {
+                    supportMeta=findUniqueMethod(bridge,MethodMatcher.create().declaredClass(targets.supportClass).returnType(boolean.class).paramTypes("android.content.ContextWrapper","java.lang.String","java.lang.String"));
+                    if(supportMeta!=null)targets.supportMetaMethod=supportMeta.getMethodName();
                 }
             }
 
@@ -207,10 +232,8 @@ final class OppoHealthAudioDexResolver {
                 .searchPackages(TELECOM_PACKAGE)
                 .matcher(matcher);
         MethodDataList list = bridge.findMethod(query);
-        if (list == null || list.isEmpty()) {
-            return null;
-        }
-        return list.get(0);
+        // Obfuscation can leave several same-shaped methods: never hook the first one by order.
+        return list != null && list.size()==1 ? list.get(0) : null;
     }
 
     private static File getCacheFile(ApplicationInfo appInfo) {

@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.os.Build;
+import android.media.AudioManager;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.telecom.CallAudioState;
@@ -47,7 +48,7 @@ public final class OppoHealthAudioHooks {
         if (module == null || cl == null || !INSTALLED.compareAndSet(false, true)) {
             return;
         }
-        OppoHealthAudioDexResolver.Targets targets = OppoHealthAudioDexResolver.resolve(module, appInfo);
+        OppoHealthAudioDexResolver.Targets targets = OppoHealthAudioDexResolver.resolve(module, appInfo,cl);
 
         hookDeviceInfoHandshake(module, cl);
         hookKeepWatchCallUiOpen(module, cl);
@@ -86,7 +87,7 @@ public final class OppoHealthAudioHooks {
                                         Intent sync = new Intent(AudioBridgeConstants.ACTION_WATCH_MAC_SYNC);
                                         sync.setPackage(AudioBridgeConstants.PKG_XIAOMI_INCALLUI);
                                         sync.putExtra(AudioBridgeConstants.EXTRA_WATCH_MAC, mac);
-                                        ctx.sendBroadcast(sync);
+                                        sendIdentifiedBroadcast(ctx, sync);
                                     }
                                 }
                             } else if (type == AudioBridgeConstants.WATCH_AUDIO_TYPE_EARPIECE) {
@@ -155,8 +156,12 @@ public final class OppoHealthAudioHooks {
         try {
             Class<?> supportCls = Class.forName(targets.supportClass, false, cl);
 
-            Method checkMeta = supportCls.getDeclaredMethod(
-                    targets.supportMetaMethod, ContextWrapper.class, String.class, String.class);
+            Method checkMeta = null;
+            for(Method candidate:supportCls.getDeclaredMethods()){
+                Class<?>[] p=candidate.getParameterTypes();
+                if(candidate.getName().equals(targets.supportMetaMethod)&&candidate.getReturnType()==boolean.class&&p.length==3&&Context.class.isAssignableFrom(p[0])&&p[1]==String.class&&p[2]==String.class){if(checkMeta!=null)throw new NoSuchMethodException("ambiguous metadata interface");checkMeta=candidate;}
+            }
+            if(checkMeta==null)throw new NoSuchMethodException("watch audio metadata signature");
             module.hook(checkMeta).intercept(new XposedInterface.Hooker() {
                 @Override
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
@@ -169,6 +174,7 @@ public final class OppoHealthAudioHooks {
             });
 
             Method supportHfpExtend = supportCls.getDeclaredMethod(targets.supportHfpMethod);
+            if(supportHfpExtend.getReturnType()!=boolean.class)throw new NoSuchMethodException("HFP return type changed");
             module.hook(supportHfpExtend).intercept(new XposedInterface.Hooker() {
                 @Override
                 public Object intercept(XposedInterface.Chain chain) {
@@ -185,6 +191,7 @@ public final class OppoHealthAudioHooks {
         try {
             Class<?> abilityIface = Class.forName(targets.abilityClass, false, cl);
             Method x1Method = abilityIface.getDeclaredMethod(targets.abilityAudioSwitchMethod);
+            if(x1Method.getReturnType()!=boolean.class)throw new NoSuchMethodException("capability return type changed");
             module.hook(x1Method).intercept(new XposedInterface.Hooker() {
                 @Override
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
@@ -280,7 +287,7 @@ public final class OppoHealthAudioHooks {
                                 if (sWatchMac != null && !sWatchMac.isEmpty()) {
                                     req.putExtra(AudioBridgeConstants.EXTRA_WATCH_MAC, sWatchMac);
                                 }
-                                sAppContext.sendBroadcast(req);
+                                sendIdentifiedBroadcast(sAppContext, req);
                             } else if (cmdId == AudioBridgeConstants.CMD_ID_WATCH_CALL_CHANGE) {
                                 byte[] data = (byte[]) getData.invoke(msgEvent);
                                 if (data != null) {
@@ -438,10 +445,15 @@ public final class OppoHealthAudioHooks {
         }
     }
 
+    private static String lastForwardedState;
+    private static long lastForwardedAt;
     private static void dispatchAudioStateToWatch(
             XposedModule module, ClassLoader cl, OppoHealthAudioDexResolver.Targets targets,
             CallAudioState audioState, int silentState) {
         try {
+            String signature = audioState.toString() + "|" + silentState;
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (signature.equals(lastForwardedState) && now - lastForwardedAt < 1500) return;
             Object binder = sTelecomSyncOnceBinder;
             if (binder == null) {
                 binder = resolveTelecomSyncOnce(cl, targets);
@@ -456,6 +468,7 @@ public final class OppoHealthAudioHooks {
             Method sendMethod = binder.getClass().getMethod(
                     "sendCallAudioState", CallAudioState.class, int.class);
             sendMethod.invoke(binder, audioState, silentState);
+            lastForwardedState = signature; lastForwardedAt = now;
             module.log(Log.DEBUG, AudioBridgeConstants.TAG, "Forwarded CallAudioState to watch: " + audioState);
         } catch (Throwable t) {
             module.log(Log.WARN, AudioBridgeConstants.TAG, "Failed to dispatch CallAudioState to watch", t);
@@ -552,14 +565,26 @@ public final class OppoHealthAudioHooks {
         sendModifyAudioBroadcast(module, context, targetRoute, targetMac, silentState);
     }
 
+    private static void sendIdentifiedBroadcast(Context context, Intent intent) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            context.sendBroadcast(intent, null, android.app.BroadcastOptions.makeBasic()
+                    .setShareIdentityEnabled(true).toBundle());
+        } else context.sendBroadcast(intent);
+    }
+
     private static void sendModifyAudioBroadcast(
             XposedModule module, Context context, int audioRoute, String macAddress, int silentState) {
+        AudioManager audio = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        if (audio != null && audio.getMode() == AudioManager.MODE_IN_COMMUNICATION) {
+            module.log(Log.INFO, AudioBridgeConstants.TAG, "Kept VoIP audio route owned by communication app");
+            return;
+        }
         Intent intent = new Intent(AudioBridgeConstants.ACTION_MODIFY_CALL_AUDIO);
         intent.setPackage(AudioBridgeConstants.PKG_XIAOMI_INCALLUI);
         intent.putExtra(AudioBridgeConstants.EXTRA_AUDIO_ROUTE, audioRoute);
         intent.putExtra(AudioBridgeConstants.EXTRA_MAC_ADDRESS, macAddress);
         intent.putExtra(AudioBridgeConstants.EXTRA_SILENT_STATE, silentState);
-        context.sendBroadcast(intent);
+        sendIdentifiedBroadcast(context, intent);
 
         module.log(Log.INFO, AudioBridgeConstants.TAG,
                 "Forwarded watch audio route change -> route=" + audioRoute
@@ -567,30 +592,33 @@ public final class OppoHealthAudioHooks {
     }
 
     private static Method findTwoArgBundleMethod(Class<?> cls, String name) {
+        Method result=null;
         for (Method m : cls.getDeclaredMethods()) {
             if (!name.equals(m.getName())) {
                 continue;
             }
             Class<?>[] params = m.getParameterTypes();
             if (params.length == 2
+                    && m.getReturnType()==void.class
                     && Context.class.isAssignableFrom(params[0])
                     && Bundle.class.equals(params[1])) {
-                return m;
+                if(result!=null)return null;result=m;
             }
         }
-        return null;
+        return result;
     }
 
     private static Method findOneArgContextMethod(Class<?> cls, String name) {
+        Method result=null;
         for (Method m : cls.getDeclaredMethods()) {
             if (!name.equals(m.getName())) {
                 continue;
             }
             Class<?>[] params = m.getParameterTypes();
-            if (params.length == 1 && Context.class.isAssignableFrom(params[0])) {
-                return m;
+            if (params.length == 1 && m.getReturnType()==void.class && Context.class.isAssignableFrom(params[0])) {
+                if(result!=null)return null;result=m;
             }
         }
-        return null;
+        return result;
     }
 }

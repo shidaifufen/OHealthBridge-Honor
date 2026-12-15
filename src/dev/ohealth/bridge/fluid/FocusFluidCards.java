@@ -91,7 +91,7 @@ final class FocusFluidCards {
         Notification n = sbn.getNotification();
         boolean hasFocus = n != null && (hasFocusParam(n.extras)
                 || (VOICE_ASSIST_PROXY.equals(pkg) && HyperOsFocusParser.hasAnyFocusRv(n.extras)));
-        if (!hasFocus) {
+        if (!hasFocus && !StandardLiveNotificationParser.accepts(n)) {
             withdrawByKeyIfTracked(context, sbn);
             return false;
         }
@@ -131,7 +131,8 @@ final class FocusFluidCards {
             return false;
         }
 
-        HyperOsFocusParser.FocusData focus = HyperOsFocusParser.parse(sbn, context);
+        HyperOsFocusParser.FocusData focus = hasFocus ? HyperOsFocusParser.parse(sbn, context)
+                : StandardLiveNotificationParser.parse(n);
         if (focus != null && focus.cancelled) {
             withdraw(prefs, id);
             clearSig(sbn.getKey());
@@ -144,6 +145,14 @@ final class FocusFluidCards {
         if (title.isEmpty() && text.isEmpty()) {
             withdraw(prefs, id);
             return false;
+        }
+
+        if (android.os.Build.MANUFACTURER.equalsIgnoreCase("HONOR")
+                && HonorCardFilter.placeholder(title, text)) {
+            withdrawByKeyIfTracked(context, sbn);
+            withdraw(prefs, id);
+            clearSig(sbn.getKey());
+            return true;
         }
 
         String target;
@@ -551,7 +560,10 @@ final class FocusFluidCards {
                 + '\u0001' + (focusRaw == null ? "" : focusRaw.hashCode())
                 + '\u0001' + (focusCustom == null ? "" : focusCustom.hashCode())
                 + '\u0001' + (focusTicker == null ? "" : focusTicker)
-                + '\u0001' + picsSig;
+                + '\u0001' + picsSig
+                + '\u0001' + (extras == null ? 0 : extras.getInt(Notification.EXTRA_PROGRESS, 0))
+                + '/' + (extras == null ? 0 : extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0))
+                + '/' + (extras != null && extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false));
         synchronized (lastSig) {
             if (sig.equals(lastSig.get(key))) {
                 return true;

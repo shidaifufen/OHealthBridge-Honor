@@ -3,6 +3,8 @@ package com.mioppo.watchcam.bridge
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.os.Bundle
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
@@ -32,7 +34,7 @@ class WatchH264Encoder(
 ) {
     companion object {
         private const val TAG = "MiOppoBridge-H264"
-        private const val MAX_QUEUED_FRAMES = 4
+        private const val MAX_QUEUED_FRAMES = 2
         private const val WRITE_STALL_TIMEOUT_MS = 3500L
     }
 
@@ -47,6 +49,7 @@ class WatchH264Encoder(
     private var writeStartMs: Long = 0L
     private var framesSent = 0L
     private var framesDropped = 0L
+    @Volatile private var awaitingKeyFrame = true
 
     var inputSurface: Surface? = null
         private set
@@ -67,10 +70,14 @@ class WatchH264Encoder(
             val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, finalW, finalH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, bitRate.coerceIn(200_000, 4_000_000))
+                setInteger(MediaFormat.KEY_BIT_RATE, bitRate.coerceIn(100_000, 4_000_000))
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps.coerceIn(10, 30))
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameInterval.coerceIn(1, 5))
                 setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                setInteger(MediaFormat.KEY_LATENCY, 0)
+                if (Build.VERSION.SDK_INT >= 29) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             }
 
             encoder.setCallback(object : MediaCodec.Callback() {
@@ -103,7 +110,7 @@ class WatchH264Encoder(
                                 } else {
                                     raw
                                 }
-                                writeFramedPacket(payload, info.presentationTimeUs)
+                                writeFramedPacket(payload, info.presentationTimeUs, isKeyFrame)
                                 onFrameProduced()
                             }
                         }
@@ -122,7 +129,15 @@ class WatchH264Encoder(
                 }
 
                 override fun onOutputFormatChanged(mc: MediaCodec, format: MediaFormat) {
-                    BridgeLog.d(TAG, "output format changed: $format")
+                    val buffers = listOfNotNull(format.getByteBuffer("csd-0"), format.getByteBuffer("csd-1"))
+                    if (buffers.isNotEmpty()) {
+                        val bytes = java.io.ByteArrayOutputStream()
+                        for (buffer in buffers) {
+                            val copy = buffer.duplicate(); val part = ByteArray(copy.remaining()); copy.get(part); bytes.write(part)
+                        }
+                        spsPps = bytes.toByteArray()
+                    }
+                    BridgeLog.diag(TAG, "encoder format ready; csdBytes=${spsPps?.size ?: 0}")
                 }
             }, handler)
 
@@ -133,7 +148,7 @@ class WatchH264Encoder(
             codec = encoder
             inputSurface = surface
             startWriterThread()
-            BridgeLog.d(TAG, "H.264 encoder started (${finalW}x${finalH}@${fps}fps, bitrate=$bitRate)")
+            BridgeLog.diag(TAG, "H.264 encoder started (${finalW}x${finalH}@${fps}fps, bitrate=$bitRate)")
             return surface
         } catch (t: Throwable) {
             BridgeLog.e(TAG, "Failed to start H.264 encoder: ${t.message}", t)
@@ -161,14 +176,15 @@ class WatchH264Encoder(
                     break
                 }
                 try {
-                    writeStartMs = android.os.SystemClock.uptimeMillis()
+                    val started = android.os.SystemClock.uptimeMillis()
+                    writeStartMs = started
                     os.write(packet)
                     writeStartMs = 0L
                     framesSent++
                     if (framesSent == 1L || framesSent % 60L == 0L) {
-                        BridgeLog.d(
+                        BridgeLog.diag(
                             TAG,
-                            "Sent H.264 frame #$framesSent (bytes=${packet.size}, dropped=$framesDropped, ext=$useExtendedHeader)"
+                            "Sent H.264 frame #$framesSent (bytes=${packet.size}, dropped=$framesDropped, writeMs=${android.os.SystemClock.uptimeMillis() - started}, ext=$useExtendedHeader)"
                         )
                     }
                 } catch (t: Throwable) {
@@ -195,7 +211,7 @@ class WatchH264Encoder(
                 }
                 val start = writeStartMs
                 if (start > 0L && android.os.SystemClock.uptimeMillis() - start > WRITE_STALL_TIMEOUT_MS) {
-                    BridgeLog.d(TAG, "OAF pipe write stalled > ${WRITE_STALL_TIMEOUT_MS}ms (watch backgrounded?), closing stream")
+                    BridgeLog.diag(TAG, "OAF pipe write stalled > ${WRITE_STALL_TIMEOUT_MS}ms (watch backgrounded?), closing stream")
                     writeStartMs = 0L
                     try { streamOutputProvider()?.close() } catch (_: Throwable) {}
                     if (running.get()) {
@@ -210,17 +226,22 @@ class WatchH264Encoder(
         watchdogThread = wd
     }
 
-    private fun writeFramedPacket(nalPayload: ByteArray, ptsUs: Long) {
+    private fun writeFramedPacket(nalPayload: ByteArray, ptsUs: Long, keyFrame: Boolean) {
         if (!running.get()) return
+        if (awaitingKeyFrame && !keyFrame) { framesDropped++; return }
+        if (keyFrame) awaitingKeyFrame = false
         val packet = if (useExtendedHeader) {
             WatchAgentProtocol.frameH264WithInfo(nalPayload, zoomProvider(), ptsUs)
         } else {
             WatchAgentProtocol.frameH264Legacy(nalPayload)
         }
         if (!frameQueue.offer(packet)) {
-            frameQueue.poll()
-            frameQueue.offer(packet)
-            framesDropped++
+            // A P-frame depends on preceding frames: resume only at a fresh GOP.
+            framesDropped += frameQueue.size + 1
+            frameQueue.clear()
+            awaitingKeyFrame = true
+            runCatching { codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
+            if (keyFrame) { awaitingKeyFrame = false; frameQueue.offer(packet) }
         }
     }
 
@@ -247,6 +268,6 @@ class WatchH264Encoder(
         spsPps = null
         codecThread?.quitSafely()
         codecThread = null
-        BridgeLog.d(TAG, "H.264 encoder stopped (sent=$framesSent, dropped=$framesDropped)")
+        BridgeLog.diag(TAG, "H.264 encoder stopped (sent=$framesSent, dropped=$framesDropped)")
     }
 }

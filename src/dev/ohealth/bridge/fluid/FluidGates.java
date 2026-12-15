@@ -268,7 +268,16 @@ public final class FluidGates {
 
     private static void applyDesiredNotifyLevel(Bundle b) {
         if (b.containsKey(FluidCardPayload.NOTIFY_LEVEL_KEY)) {
-            final int level = b.getInt(FluidCardPayload.NOTIFY_LEVEL_KEY, 1);
+            int level = b.getInt(FluidCardPayload.NOTIFY_LEVEL_KEY, 1);
+            if (level != 0 && android.os.Build.MANUFACTURER.equalsIgnoreCase("HONOR")
+                    && android.os.Build.VERSION.SDK_INT >= 34) {
+                Context ctx = OHealthCompat.appContext();
+                if (ctx != null) {
+                    HonorFluidPolicy policy = HonorFluidPolicy.get(ctx);
+                    if (!(b.getBoolean("ohealth_bridge_navigation_card", false)
+                            ? policy.navigationVibration() : policy.vibrateOnMajorUpdate())) level = 0;
+                }
+            }
             b.putInt("KEY_NOTIFY_LEVEL", level);
             logOnce("normalizeFluidBundle", "[GATE] KEY_NOTIFY_LEVEL -> " + level
                     + " (injector would force 1)");

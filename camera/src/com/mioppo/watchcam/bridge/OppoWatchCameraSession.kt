@@ -35,7 +35,7 @@ class OppoWatchCameraSession(
     }
 
     private var encoder: WatchH264Encoder? = null
-    private var rcsClient: XiaomiCameraRcsClient? = null
+    private var rcsClient: CameraBackend? = null
     private var pipeOut: ParcelFileDescriptor.AutoCloseOutputStream? = null
     private var pipeIn: ParcelFileDescriptor.AutoCloseInputStream? = null
     private var lastConnectConfig: WatchAgentProtocol.WatchConnectPreview? = null
@@ -139,15 +139,22 @@ class OppoWatchCameraSession(
             openOafStream(pipeIn!!)
         } catch (t: Throwable) {
             BridgeLog.e(TAG, "Failed to create OAF stream pipe: ${t.message}", t)
+            stop(releaseOaf = true)
+            return
         }
 
         val useExtended = cfg.deviceType >= 2 || cfg.supportPreviewExitOptimize
+        val honor = android.os.Build.MANUFACTURER.equals("HONOR", true)
+        // The watch OAF link has a much smaller throughput than the local encoder.
+        val previewFps = if (honor) cfg.frameRate.coerceIn(10, 12) else cfg.frameRate
+        val previewBitrate = if (honor) cfg.bitRate.coerceIn(120_000, 200_000) else cfg.bitRate
+        BridgeLog.diag(TAG, "preview pipeline ${alignedW}x${alignedH} fps=$previewFps bitrate=$previewBitrate extended=$useExtended")
         val enc = WatchH264Encoder(
             width = alignedW,
             height = alignedH,
-            bitRate = cfg.bitRate,
-            fps = cfg.frameRate,
-            iFrameInterval = cfg.frameInterval,
+            bitRate = previewBitrate,
+            fps = previewFps,
+            iFrameInterval = if (honor) 1 else cfg.frameInterval,
             useExtendedHeader = useExtended,
             streamOutputProvider = { pipeOut },
             zoomProvider = { currentZoom },
@@ -171,7 +178,8 @@ class OppoWatchCameraSession(
         }
         encoder = enc
 
-        val client = XiaomiCameraRcsClient(context, object : XiaomiCameraRcsClient.Listener {
+        val client = CameraBackend.create(context, object : CameraBackend.Listener {
+            override fun onError(message: String) { BridgeLog.e(TAG, message) }
             override fun onCameraReady() {
                 if (sessionGen.get() == gen) sendCameraReady(true)
             }
@@ -245,7 +253,7 @@ class OppoWatchCameraSession(
             }
         })
         rcsClient = client
-        client.connectAndStartStreaming(inputSurface, alignedW, alignedH, cfg.frameRate)
+        client.connectAndStartStreaming(inputSurface, alignedW, alignedH, previewFps)
     }
 
     private fun sendCameraRecord(videoState: Int, recordTimeMs: Long) {
@@ -320,6 +328,8 @@ class OppoWatchCameraSession(
         isRecording = false
         stopRecordTimer()
         val hadRcs = rcsClient != null
+        if (closePhoneCamera) runCatching { rcsClient?.closeCamera() }
+            .onFailure { BridgeLog.e(TAG, "Camera close failed: ${it.message}", it) }
         rcsClient?.stopAndDisconnect()
         rcsClient = null
         encoder?.stop()
@@ -328,17 +338,6 @@ class OppoWatchCameraSession(
         try { pipeIn?.close() } catch (_: Throwable) {}
         pipeOut = null
         pipeIn = null
-        if (closePhoneCamera && hadRcs) {
-            try {
-                val closeIntent = Intent(XiaomiCameraHook.ACTION_CLOSE_CAMERA).apply {
-                    setPackage(XiaomiCameraRcsClient.PACKAGE_MI_CAMERA)
-                }
-                context.sendBroadcast(closeIntent)
-                BridgeLog.d(TAG, "Sent ACTION_CLOSE_CAMERA to close Xiaomi Camera")
-            } catch (t: Throwable) {
-                BridgeLog.e(TAG, "Failed to send ACTION_CLOSE_CAMERA: ${t.message}")
-            }
-        }
         if (releaseOaf) {
             // 关键：释放 OAF 层会话。
             // 不做这个，OAF 里会残留“连接仍存在”的状态，手表下次建连会收到

@@ -9,7 +9,6 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 
-import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -17,6 +16,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import dev.ohealth.bridge.Xp;
 
@@ -36,8 +37,6 @@ final class FluidUiFactory {
             "com.heytap.health.watch.notification.impl.fluid.FluidAppInfo";
     private static final String FLUID_CONFIG_CENTER =
             "com.heytap.health.watch.notification.impl.fluid.FluidConfigCenter";
-    private static final String GSON_UTIL = "com.heytap.health.base.text.GsonUtil";
-
     private FluidUiFactory() {
     }
 
@@ -71,7 +70,8 @@ final class FluidUiFactory {
                 final String hostPkg = str(invoke(brand, "getHostPkgName"));
                 final String brandCode = str(invoke(brand, "getBrandCode"));
 
-                final Object appInfo = supportApps.get(hostPkg);
+                Object appInfo = supportApps.get(hostPkg);
+                if (appInfo == null) appInfo = supportApps.get(brandCode);
                 if (appInfo == null) {
                     continue;
                 }
@@ -116,7 +116,7 @@ final class FluidUiFactory {
                                           List<ResolveInfo> resolveInfos,
                                           Map<Object, Object> supportApps,
                                           PackageManager pm) {
-        if (supportApps.containsKey(brandCode)) {
+        if (bool(invoke(brand, "getSystemApp")) && supportApps.containsKey(brandCode)) {
             return str(invoke(brand, "getBrandName"));
         }
 
@@ -143,14 +143,20 @@ final class FluidUiFactory {
 
     private static Object[] parseBrandArray(ClassLoader cl) throws Exception {
         final Class<?> brandItemCls = Class.forName(BRAND_ITEM, false, cl);
-        final Class<?> gsonUtilCls = Class.forName(GSON_UTIL, false, cl);
-
-        final Method fromJson = gsonUtilCls.getDeclaredMethod(
-                "fromJson", String.class, java.lang.reflect.Type.class);
-        fromJson.setAccessible(true);
-
-        final Class<?> arrayType = Array.newInstance(brandItemCls, 0).getClass();
-        return (Object[]) fromJson.invoke(null, FakeData.brandListJson(cl), arrayType);
+        // The app's GsonUtil is R8-renamed in 6.11.10. BrandItem's Parcelable
+        // constructor remains stable; use Android JSON without its private serializer.
+        final Constructor<?> ctor = brandItemCls.getDeclaredConstructor(boolean.class,
+                String.class, int.class, String.class, String.class, String.class);
+        ctor.setAccessible(true);
+        JSONArray rows = new JSONArray(FakeData.brandListJson(cl));
+        Object[] brands = new Object[rows.length()];
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.getJSONObject(i);
+            brands[i] = ctor.newInstance(row.optBoolean("systemApp"), row.getString("brandCode"),
+                    row.optInt("brandSwitch", 1), row.getString("brandName"),
+                    row.optString("brandIcon", ""), row.getString("hostPkgName"));
+        }
+        return brands;
     }
 
     @SuppressWarnings("unchecked")
@@ -251,7 +257,8 @@ final class FluidUiFactory {
     private static Object buildInstalledItem(ClassLoader cl, Object brand,
                                              String appName, Object appInfo) {
         try {
-            final Class<?> itemCls = Class.forName(INSTALLED_ITEM, false, cl);
+            final Class<?> itemCls = OHealthCompat.findFirstClass(cl, INSTALLED_ITEM, UI_PKG + "v");
+            if (itemCls == null) throw new ClassNotFoundException("FluidInstalledItem");
             final Class<?> brandCls = Class.forName(BRAND_ITEM, false, cl);
             final Class<?> appInfoCls = Class.forName(FLUID_APP_INFO, false, cl);
 
@@ -270,11 +277,31 @@ final class FluidUiFactory {
 
     private static Object buildUiData(ClassLoader cl, ArrayList<Object> installed,
                                       ArrayList<Object> moreApps) throws Exception {
-        final Class<?> uiDataCls = Class.forName(FLUID_UI_DATA, false, cl);
-        final Constructor<?> ctor = uiDataCls.getDeclaredConstructor(
-                int.class, List.class, ArrayList.class, boolean.class);
-        ctor.setAccessible(true);
-        return ctor.newInstance(0, installed, moreApps, Boolean.TRUE);
+        final Class<?> uiDataCls = OHealthCompat.findFirstClass(cl, FLUID_UI_DATA, UI_PKG + "a0");
+        if (uiDataCls == null) throw new ClassNotFoundException("FluidUiData");
+        // The second parameter changed from List to ArrayList after R8. Validate
+        // both collection types, rather than accepting an arbitrary constructor.
+        for (Constructor<?> ctor : uiDataCls.getDeclaredConstructors()) {
+            Class<?>[] types = ctor.getParameterTypes();
+            if (types.length != 4 || types[0] != int.class || types[3] != boolean.class
+                    || !List.class.isAssignableFrom(types[1]) || !List.class.isAssignableFrom(types[2])
+                    || !types[1].isInstance(installed) || !types[2].isInstance(moreApps)) continue;
+            ctor.setAccessible(true);
+            return ctor.newInstance(tipImage(), installed, moreApps, Boolean.TRUE);
+        }
+        throw new NoSuchMethodException("FluidUiData constructor");
+    }
+
+    private static int tipImage() {
+        Context ctx = OHealthCompat.appContext();
+        if (ctx == null) throw new IllegalStateException("Health context unavailable");
+        for (String name : new String[]{"notification_fluid_tips_round_unbent",
+                "notification_fluid_tips_square_old"}) {
+            int id = ctx.getResources().getIdentifier(name, "drawable", ctx.getPackageName());
+            if (id != 0) return id;
+        }
+        // A zero resource ID crashes Compose's painterResource on the loaded page.
+        throw new IllegalStateException("Fluid illustration unavailable");
     }
 
     private static Object invoke(Object target, String getter) {

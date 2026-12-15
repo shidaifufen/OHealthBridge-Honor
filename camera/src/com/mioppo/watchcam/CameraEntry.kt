@@ -1,5 +1,6 @@
 package com.mioppo.watchcam
 
+import com.mioppo.watchcam.hooks.HonorCameraHook
 import com.mioppo.watchcam.hooks.OppoHealthHook
 import com.mioppo.watchcam.hooks.XiaomiCameraHook
 import io.github.libxposed.api.XposedModule
@@ -27,6 +28,7 @@ object CameraEntry {
     ) {
         BridgeLog.module = module
         when (packageName) {
+            "com.hihonor.camera" -> HonorCameraHook.init(module, classLoader)
             "com.android.camera" -> XiaomiCameraHook.init(module, classLoader, processName)
             "com.heytap.health" -> OppoHealthHook.init(
                 module,

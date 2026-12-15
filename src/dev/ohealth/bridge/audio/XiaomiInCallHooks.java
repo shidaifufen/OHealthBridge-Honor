@@ -1,6 +1,5 @@
 package dev.ohealth.bridge.audio;
 
-import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
 import android.content.BroadcastReceiver;
@@ -9,6 +8,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -45,6 +45,8 @@ public final class XiaomiInCallHooks {
     private static volatile boolean sPreferPhoneAudioOnWatchAnswer;
     private static volatile String sWatchMac;
     private static volatile InCallService sInCallService;
+    private static String sLastSentState;
+    private static long sLastSentAt;
     private static volatile CallAudioState sLastAudioState;
     private static volatile boolean sReceiverRegistered;
     private static final Handler sMainHandler = new Handler(Looper.getMainLooper());
@@ -77,6 +79,7 @@ public final class XiaomiInCallHooks {
                     @Override
                     public Object intercept(XposedInterface.Chain chain) throws Throwable {
                         Object res = chain.proceed();
+                        if(!inCallServiceCls.isInstance(chain.getThisObject()))return res;
                         InCallService service = (InCallService) chain.getThisObject();
                         if (service != null) {
                             sInCallService = service;
@@ -89,9 +92,24 @@ public final class XiaomiInCallHooks {
                 module.log(Log.DEBUG, AudioBridgeConstants.TAG, "InCallServiceImpl.onCreate hook skipped", t);
             }
 
-            if (preferPhoneAudioOnWatchAnswer) {
-                hookCallLifecycle(module, cl, inCallServiceCls);
+            if (Build.VERSION.SDK_INT >= 34) {
+                ModernCallEndpoints.install(module, inCallServiceCls, (service, state) -> {
+                    sInCallService = service;
+                    sLastAudioState = state;
+                    ensureReceiverRegistered(module, service.getApplicationContext(), cl);
+                    sendAudioStateToHealth(module, service.getApplicationContext(), state);
+                    if (sPreferPhoneAudioOnWatchAnswer) maybeRedirectFromWatch(module, cl, state);
+                });
             }
+
+            hookCallLifecycle(module, cl, inCallServiceCls);
+            module.hook(inCallServiceCls.getMethod("onDestroy")).intercept(chain->{
+                if(inCallServiceCls.isInstance(chain.getThisObject())&&sInCallService==chain.getThisObject()){
+                    synchronized(sCallLock){for(Call c:new java.util.ArrayList<>(sCallCallbacks.keySet()))untrackCall(c);}
+                    sInCallService=null;sLastAudioState=null;sLastSentState=null;sLastSentAt=0;
+                }
+                return chain.proceed();
+            });
 
             Method onAudioChanged = inCallServiceCls.getDeclaredMethod(
                     "onCallAudioStateChanged", CallAudioState.class);
@@ -118,9 +136,9 @@ public final class XiaomiInCallHooks {
             });
 
             module.log(Log.INFO, AudioBridgeConstants.TAG,
-                    "Hooked Xiaomi InCallServiceImpl preferPhoneAudio=" + preferPhoneAudioOnWatchAnswer);
+                    "Hooked InCallServiceImpl preferPhoneAudio=" + preferPhoneAudioOnWatchAnswer);
         } catch (Throwable t) {
-            module.log(Log.WARN, AudioBridgeConstants.TAG, "Failed to hook Xiaomi InCallServiceImpl", t);
+            module.log(Log.WARN, AudioBridgeConstants.TAG, "Failed to hook InCallServiceImpl", t);
         }
     }
 
@@ -132,6 +150,7 @@ public final class XiaomiInCallHooks {
                 @Override
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
                     Object thisObj = chain.getThisObject();
+                    if(!inCallServiceCls.isInstance(thisObj))return chain.proceed();
                     Call call = (Call) chain.getArg(0);
                     if (thisObj instanceof InCallService) {
                         InCallService service = (InCallService) thisObj;
@@ -153,6 +172,7 @@ public final class XiaomiInCallHooks {
             module.hook(onCallRemoved).intercept(new XposedInterface.Hooker() {
                 @Override
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    if(!inCallServiceCls.isInstance(chain.getThisObject()))return chain.proceed();
                     Call call = (Call) chain.getArg(0);
                     if (call != null) {
                         untrackCall(call);
@@ -481,6 +501,13 @@ public final class XiaomiInCallHooks {
                     if (intent == null) {
                         return;
                     }
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        int sender = getSentFromUid();
+                        try {
+                            if (sender != ctx.getPackageManager().getApplicationInfo(
+                                    AudioBridgeConstants.PKG_OPPO_HEALTH, 0).uid) return;
+                        } catch (android.content.pm.PackageManager.NameNotFoundException e) { return; }
+                    }
                     String syncedWatchMac = intent.getStringExtra(AudioBridgeConstants.EXTRA_WATCH_MAC);
                     if (!TextUtils.isEmpty(syncedWatchMac)) {
                         String trimmed = syncedWatchMac.trim();
@@ -497,6 +524,7 @@ public final class XiaomiInCallHooks {
                     String action = intent.getAction();
                     if (AudioBridgeConstants.ACTION_REQUEST_AUDIO_STATE.equals(action)) {
                         InCallService service = sInCallService;
+                        if(service==null||!mayRoute(service))return;
                         CallAudioState state = service != null ? service.getCallAudioState() : sLastAudioState;
                         if (state == null) {
                             state = sLastAudioState;
@@ -535,6 +563,12 @@ public final class XiaomiInCallHooks {
         if (context == null || audioState == null) {
             return;
         }
+        if(sInCallService==null||!mayRoute(sInCallService))return;
+        synchronized (XiaomiInCallHooks.class) {
+            String state = audioState.toString(); long now = SystemClock.elapsedRealtime();
+            if (state.equals(sLastSentState) && now - sLastSentAt < 1500) return;
+            sLastSentState = state; sLastSentAt = now;
+        }
         Intent intent = new Intent(AudioBridgeConstants.ACTION_CALL_AUDIO_STATE);
         intent.setPackage(AudioBridgeConstants.PKG_OPPO_HEALTH);
         intent.putExtra(AudioBridgeConstants.EXTRA_CALL_AUDIO_STATE, audioState);
@@ -546,11 +580,16 @@ public final class XiaomiInCallHooks {
     private static void applyAudioRoute(
             XposedModule module, ClassLoader cl, int audioRoute, String macAddress, int silentState) {
         InCallService service = sInCallService;
-        if (service == null) {
-            module.log(Log.WARN, AudioBridgeConstants.TAG, "InCallService is null, cannot switch audio route");
+        if (service == null || !mayRoute(service)) {
+            module.log(Log.INFO, AudioBridgeConstants.TAG, "Skipped route: no live Telecom call or VoIP owns audio");
             return;
         }
         try {
+            CallAudioState current = service.getCallAudioState();
+            if (silentState != 1 && current != null && current.getRoute() == audioRoute
+                    && (audioRoute != CallAudioState.ROUTE_BLUETOOTH
+                    || current.getActiveBluetoothDevice() != null && macAddress != null
+                    && macAddress.equalsIgnoreCase(current.getActiveBluetoothDevice().getAddress()))) return;
             if (silentState == 1) {
                 service.setMuted(true);
                 module.log(Log.INFO, AudioBridgeConstants.TAG, "Muted call from watch silent_state");
@@ -567,7 +606,16 @@ public final class XiaomiInCallHooks {
                             "Switched audio route to BluetoothDevice: " + macAddress);
                     return;
                 }
+                module.log(Log.INFO, AudioBridgeConstants.TAG, "Skipped Bluetooth target absent from current call endpoints");
+                return;
             }
+            if (audioRoute == CallAudioState.ROUTE_BLUETOOTH) {
+                module.log(Log.INFO, AudioBridgeConstants.TAG, "Skipped ambiguous Bluetooth route without device identity");
+                return;
+            }
+
+            if (Build.VERSION.SDK_INT >= 34 && ModernCallEndpoints.request(module, service, audioRoute, macAddress,
+                    () -> applyLegacyRoute(module, cl, service, audioRoute))) return;
 
             if (!invokeTelecomAdapterRoute(cl, audioRoute)) {
                 service.setAudioRoute(audioRoute);
@@ -576,6 +624,23 @@ public final class XiaomiInCallHooks {
         } catch (Throwable t) {
             module.log(Log.WARN, AudioBridgeConstants.TAG, "Failed to switch Xiaomi audio route", t);
         }
+    }
+
+    private static boolean mayRoute(InCallService service) {
+        AudioManager audio = (AudioManager) service.getSystemService(Context.AUDIO_SERVICE);
+        if (audio != null && audio.getMode() == AudioManager.MODE_IN_COMMUNICATION) return false;
+        try {
+            for (Call call : service.getCalls()) if (call != null && call.getState() != Call.STATE_DISCONNECTED
+                    && call.getState() != Call.STATE_DISCONNECTING) return true;
+        } catch (RuntimeException ignored) {}
+        return false;
+    }
+
+    private static void applyLegacyRoute(XposedModule module, ClassLoader cl, InCallService service, int route) {
+        if (!mayRoute(service)) return;
+        try {
+            if (!invokeTelecomAdapterRoute(cl, route)) service.setAudioRoute(route);
+        } catch (Throwable t) { module.log(Log.WARN, AudioBridgeConstants.TAG, "Legacy audio route failed", t); }
     }
 
     private static BluetoothDevice findBluetoothDevice(InCallService service, String macAddress) {
@@ -592,10 +657,6 @@ public final class XiaomiInCallHooks {
                     }
                 }
             }
-        }
-        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-        if (adapter != null && BluetoothAdapter.checkBluetoothAddress(macAddress)) {
-            return adapter.getRemoteDevice(macAddress);
         }
         return null;
     }

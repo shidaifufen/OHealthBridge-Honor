@@ -23,17 +23,8 @@ import com.xiaomi.camera.rcs.IRemoteControlClient
  */
 class XiaomiCameraRcsClient(
     private val context: Context,
-    private val listener: Listener
-) {
-    interface Listener {
-        fun onCameraReady()
-        fun onCameraDisconnected()
-        fun onZoomRatioChanged(zoomRatio: Float)
-        fun onCameraFacingChanged(facing: Int)
-        fun onCapturingModeChanged(mode: Int)
-        fun onRecordingStateChanged(state: Int)
-    }
-
+    private val listener: CameraBackend.Listener
+) : CameraBackend {
     companion object {
         private const val TAG = "MiOppoBridge-RCS"
         const val ACTION_BIND = "com.xiaomi.camera.REMOTE_CONTROL_SERVICE_BIND"
@@ -224,7 +215,7 @@ class XiaomiCameraRcsClient(
         }
     }
 
-    fun onFrameProduced() {
+    override fun onFrameProduced() {
         if (!stopped && pendingDisconnect && SystemClock.uptimeMillis() - lastState3Ms >= FRAME_RECOVERY_MIN_DELAY_MS) {
             pendingDisconnect = false
             streaming = true
@@ -234,7 +225,7 @@ class XiaomiCameraRcsClient(
         }
     }
 
-    fun connectAndStartStreaming(surface: Surface, width: Int, height: Int, fps: Int) {
+    override fun connectAndStartStreaming(surface: Surface, width: Int, height: Int, fps: Int) {
         stopped = false
         pendingDisconnect = false
         coldStartRetryCount = 0
@@ -284,7 +275,7 @@ class XiaomiCameraRcsClient(
         }
     }
 
-    fun triggerShutter() {
+    override fun triggerShutter() {
         val rcs = service ?: return
         try {
             val now = SystemClock.uptimeMillis()
@@ -300,7 +291,7 @@ class XiaomiCameraRcsClient(
         }
     }
 
-    fun adjustZoom(zoomIn: Boolean) {
+    override fun adjustZoom(zoomIn: Boolean) {
         val rcs = service ?: return
         try {
             rcs.customClientRequest(clientStub, if (zoomIn) REQ_ZOOM_IN else REQ_ZOOM_OUT, Bundle())
@@ -312,7 +303,7 @@ class XiaomiCameraRcsClient(
     @Volatile
     private var lastTimerMs: Int = -1
 
-    fun setTimerDuration(rawDuration: Int): Boolean {
+    override fun setTimerDuration(rawDuration: Int): Boolean {
         val rcs = service ?: return false
         // WatchCaptureMessage.countDown is an enum in OPPO Watch CameraAssistant:
         //   0 -> off (0ms, immediate)
@@ -339,7 +330,14 @@ class XiaomiCameraRcsClient(
         return changed
     }
 
-    fun stopAndDisconnect() {
+    override fun closeCamera() {
+        val intent = Intent(com.mioppo.watchcam.hooks.XiaomiCameraHook.ACTION_CLOSE_CAMERA).setPackage(PACKAGE_MI_CAMERA)
+        if (android.os.Build.VERSION.SDK_INT >= 34) context.sendBroadcast(intent, null,
+            android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle())
+        else context.sendBroadcast(intent)
+    }
+
+    override fun stopAndDisconnect() {
         stopped = true
         pendingDisconnect = false
         mainHandler.removeCallbacksAndMessages(null)
