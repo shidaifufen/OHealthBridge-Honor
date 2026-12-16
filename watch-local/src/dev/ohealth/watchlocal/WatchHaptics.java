@@ -33,26 +33,35 @@ final class WatchHaptics {
   String strength=event.optString("strength","gentle");if(!strength.matches("gentle|strong"))throw new IllegalArgumentException("Unknown strength");
   boolean enabled=event.optBoolean("enabled",false),active=event.optBoolean("active",false);
   SharedPreferences p=c.getSharedPreferences("navigation_haptics",0);
-  if(!kind.equals("test"))p.edit().putBoolean("enabled",enabled).putString("strength",strength).putBoolean("active",active).putLong("updated",System.currentTimeMillis()).apply();
+  if(!kind.equals("test")){
+   SharedPreferences.Editor edit=p.edit().putBoolean("enabled",enabled).putString("strength",strength);
+   if(!kind.equals("settings"))edit.putBoolean("active",active).putLong("updated",System.currentTimeMillis());
+   edit.apply();
+  }
   String fingerprint=kind+"|"+event.optString("key","");long now=SystemClock.elapsedRealtime();
   received.entrySet().removeIf(e->now-e.getValue()>120000);
   boolean duplicate=received.containsKey(requestId)||(fingerprint.equals(lastEvent)&&now-lastAt<2500);
   received.put(requestId,now);if(received.size()>128){String oldest=null;long time=Long.MAX_VALUE;for(java.util.Map.Entry<String,Long> e:received.entrySet())if(e.getValue()<time){oldest=e.getKey();time=e.getValue();}received.remove(oldest);}
   if(!enabled){Vibrator vibrator=c.getSystemService(Vibrator.class);if(vibrator!=null)vibrator.cancel();}
+  String outcome = duplicate ? "duplicate" : "state_applied";
   if(!duplicate){lastEvent=fingerprint;lastAt=now;
    boolean merged=(kind.equals("turn")||kind.equals("near"))&&now-lastPulseAt<1000&&(lastPulse.equals("start")||lastPulse.equals("pause")||lastPulse.equals("off_route"));
-   if(HapticPattern.shouldPulse(kind)&&!merged){vibrate(c,kind,strength,enabled);lastPulse=kind;lastPulseAt=now;}
+   if(HapticPattern.shouldPulse(kind)){
+    outcome=merged?"merged":vibrate(c,kind,strength,enabled);
+    if(outcome.equals("vibration_requested")){lastPulse=kind;lastPulseAt=now;}
+   }
   }
-  Bundle result=new Bundle();result.putBoolean("ok",true);result.putString("message",duplicate?"导航事件已处理":"导航事件已接收");return result;
+  Bundle result=new Bundle();result.putBoolean("ok",true);result.putString("message",outcome);return result;
  }
- private static void vibrate(Context c,String kind,String strength,boolean enabled){
-  if(!enabled)return;
+ private static String vibrate(Context c,String kind,String strength,boolean enabled){
+  if(!enabled)return "disabled";
   NotificationManager n=c.getSystemService(NotificationManager.class);
-  if(n!=null&&n.getCurrentInterruptionFilter()!=NotificationManager.INTERRUPTION_FILTER_ALL)return;
-  Vibrator v=c.getSystemService(Vibrator.class);if(v==null||!v.hasVibrator())return;
+  if(n!=null&&n.getCurrentInterruptionFilter()!=NotificationManager.INTERRUPTION_FILTER_ALL)return "dnd";
+  Vibrator v=c.getSystemService(Vibrator.class);if(v==null||!v.hasVibrator())return "no_vibrator";
   long[] timing=HapticPattern.timings(strength);int[] amplitudes=HapticPattern.amplitudes(strength);
   VibrationEffect effect=v.hasAmplitudeControl()?VibrationEffect.createWaveform(timing,amplitudes,-1):VibrationEffect.createWaveform(timing,-1);
   v.vibrate(effect,new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT).build());
   android.util.Log.i("WatchNavigationHaptics","event="+kind+" strength="+strength+" amplitudeControl="+v.hasAmplitudeControl());
+  return "vibration_requested";
  }
 }

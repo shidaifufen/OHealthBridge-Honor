@@ -92,26 +92,21 @@ public final class AmapRouteSource {
             footRide = Xp.hookMethod(formatter, "a", new Class<?>[]{String.class}, new Xp.MethodHook() {
                 @Override
                 protected Object after(XposedInterface.Chain chain, Object result) {
-                    if (result instanceof String) {
-                        String payload = (String) result;
-                        if (payload.length() <= 65536) {
                             try {
-                                JSONObject data = new JSONObject(payload);
-                                if (data.optJSONObject("eventBody") != null
-                                        && NATIVE_FOOT_RIDE_SEEN.compareAndSet(false, true)) {
-                                    Xp.log(TAG, "native_foot_ride_payload_seen");
+                                AmapSceneData trip = result instanceof String
+                                        ? AmapNativeNavigation.footRide((String) result) : null;
+                                if (trip == null) trip = AmapNativeNavigation.footRide((String) chain.getArg(0));
+                                if (trip != null) {
+                                    if (NATIVE_FOOT_RIDE_SEEN.compareAndSet(false, true))
+                                        Xp.log(TAG, "native_foot_ride_payload_seen");
+                                    AmapSceneSource.send(trip);
                                 }
-                            } catch (JSONException ignored) {
-                                // 无结构化数据时只保留原返回值。
+                            } catch (ReflectiveOperationException | RuntimeException e) {
+                                Xp.log(TAG, "native_foot_forward_failed " + e.getClass().getSimpleName());
                             }
+                            return result;
                         }
-                    }
-                    try { AmapSceneData trip = result instanceof String ? AmapNativeNavigation.footRide((String)result) : null;
-                        if (trip != null) AmapSceneSource.send(trip); }
-                    catch (ReflectiveOperationException | RuntimeException e) { Xp.log(TAG, "native_foot_forward_failed " + e.getClass().getSimpleName()); }
-                    return result;
-                }
-            });
+                    });
         } catch (ClassNotFoundException ignored) {
             // APK 变更时继续使用小米导航通知。
         }
@@ -138,6 +133,16 @@ public final class AmapRouteSource {
                                 PENDING.remove();
                             } else {
                                 PENDING.set(progress);
+                            }
+                            if ("XIAOMIFootRideConnectDevice".equals(className)
+                                    && "HONOR".equalsIgnoreCase(android.os.Build.MANUFACTURER)) {
+                                try {
+                                    AmapSceneData trip = AmapSceneData.fromPayload(AmapSceneSource.FOOT_RIDE,
+                                            (String) chain.getArg(0));
+                                    if (trip != null) AmapSceneSource.send(trip);
+                                } catch (ReflectiveOperationException | RuntimeException e) {
+                                    Xp.log(TAG, "foot_ride_sender_fallback_failed " + e.getClass().getSimpleName());
+                                }
                             }
                             try {
                                 return chain.proceed();

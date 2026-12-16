@@ -131,7 +131,7 @@ final class AmapSceneSource {
                     if (type == TRANSIT || (type == DRIVE_GLASS && !"bizEnd".equals(method))) {
                         String payload = "sendLockScreenMessage".equals(method) ? (String) chain.getArg(2)
                                 : "bizEnd".equals(method) || "sendNotify".equals(method) ? null : (String) chain.getArg(1);
-                        if (type == TRANSIT || AmapTransitSession.isLivePayload(payload)) {
+                        if ((type == TRANSIT && !"sendNotify".equals(method)) || AmapTransitSession.isLivePayload(payload)) {
                             Object page = Xp.callMethod(chain.getThisObject(), "getContext");
                             worker().post(() -> {
                                 try {
@@ -144,7 +144,6 @@ final class AmapSceneSource {
                                     }
                                     AmapSceneData update;
                                     if ("bizEnd".equals(method)) update = transit.end();
-                                    else if ("sendNotify".equals(method)) return; // 103 JSON owns the lifecycle.
                                     else update = transit.accept(type, payload, SystemClock.elapsedRealtime());
                                     if (update != null) sendTransit(update, page);
                                     scheduleTick();
@@ -170,7 +169,10 @@ final class AmapSceneSource {
                             break;
                     }
                     if (trip != null && type == TRANSIT) {
-                        sendTransit(trip, Xp.callMethod(chain.getThisObject(), "getContext"));
+                        if ("sendNotify".equals(method)) {
+                            trip.transitNotice = true;
+                            send(trip);
+                        } else sendTransit(trip, Xp.callMethod(chain.getThisObject(), "getContext"));
                     } else if (trip != null) {
                         Object page = Xp.callMethod(chain.getThisObject(), "getContext");
                         synchronized (AmapSceneSource.class) {
@@ -298,11 +300,14 @@ final class AmapSceneSource {
             return;
         }
         trip.sourcePackage = context.getPackageName();
-        synchronized(AmapSceneSource.class){trip.started=!trip.end&&pendingStarts.remove(trip.type);if(trip.end)pendingStarts.remove(trip.type);}
-        if (trip.type == TRANSIT) HonorTransitDisplay.update(context, trip);
+        if (!trip.transitNotice) {
+            synchronized(AmapSceneSource.class){trip.started=!trip.end&&pendingStarts.remove(trip.type);if(trip.end)pendingStarts.remove(trip.type);}
+            if (trip.type == TRANSIT) HonorTransitDisplay.update(context, trip);
+        }
         Intent event = new Intent(ACTION).setPackage(Config.TARGET_PKG)
                 .putExtra("type", trip.type).putExtra("end", trip.end)
                 .putExtra("started",trip.started)
+                .putExtra("transit_notice",trip.transitNotice)
                 .putExtra("title", trip.title).putExtra("body", trip.body)
                 .putExtra("meters", trip.meters).putExtra("seconds", trip.seconds)
                 .putExtra("percent", trip.percent)

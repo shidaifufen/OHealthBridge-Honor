@@ -69,6 +69,7 @@ public final class AmapFluidBridge {
     private boolean cleanupSubmitted;
     private boolean startupReconciled;
     private String transitSourcePackage = AMAP;
+    private final java.util.Set<String> transitAlerts = new java.util.LinkedHashSet<>();
     private String activeKey;
     private String lastTitle;
     private String lastDetail;
@@ -157,12 +158,12 @@ public final class AmapFluidBridge {
                             if (Build.MANUFACTURER.equalsIgnoreCase("HONOR")
                                     && (StandardLiveNotificationParser.isMedia(sbn.getNotification())
                                     || HonorCardFilter.music("", sbn.getPackageName(), ""))) {
-                                // Native watch music controls already own playback; do not duplicate as a notification.
-                                return null;
+                                // Keep the health app's native media handling; skip only fluid card conversion.
+                                return PROCEED;
                             }
                             if (AMAP.equals(sbn.getPackageName())) {
                                 bridge.updated(sbn, false);
-                                return hasAmapFocusParam(sbn) ? null : PROCEED;
+                                return hasAmapFocusParam(sbn) || bridge.ownsRouteNotice(sbn) ? null : PROCEED;
                             }
                             if (bridge.focusCards.accepts(sbn)) {
                                 try {
@@ -200,7 +201,8 @@ public final class AmapFluidBridge {
                                         && android.os.Build.MANUFACTURER.equalsIgnoreCase("HONOR")) {
                                     bridge.honorCapsules = new HonorCapsuleSink(service.getApplicationContext(),
                                             bridge.postTarget, bridge.post, bridge.removeTarget, bridge.remove,
-                                            bridge::readyConnectId, () -> NATIVE_DRIVE_KEY.equals(bridge.activeKey));
+                                            bridge::readyConnectId, () -> bridge.activeKey != null
+                                                    || bridge.tripCards.containsKey(TRANSIT_CARD_ID));
                                 }
                             }
                             if (bridge.enabled) {
@@ -307,6 +309,7 @@ public final class AmapFluidBridge {
                         event.transitPresentation = intent.getStringExtra("transit_presentation");
                     event.sourcePackage = getSentFromPackage();
                     event.started=intent.getBooleanExtra("started",false);
+                    event.transitNotice=intent.getBooleanExtra("transit_notice",false);
                     if(TrackrSource.PACKAGE.equals(event.sourcePackage)){
                         trackrAbsenceSent=false;scheduleTrackrCheck(500);
                     }
@@ -351,13 +354,26 @@ public final class AmapFluidBridge {
     }
 
     private void applyNativeTrip(AmapSceneData event) {
+        if (event.transitNotice) {
+            try {
+                TripCard current = tripCards.get(TRANSIT_CARD_ID);
+                if (current != null && event.sourcePackage.equals(current.trip.sourcePackage)) {
+                    AmapSceneData notice = new AmapSceneData(AmapSceneSource.TRANSIT, false,
+                            event.title, event.body, -1, -1, -1, null, "", current.trip.transitIndex);
+                    notice.sourcePackage = event.sourcePackage;
+                    alertTransit(notice, FluidTemplateRouter.buildPublicTransit(AMAP, event.title, event.body, null));
+                }
+            } catch (RuntimeException e) { recordFocusFailure(e); }
+            return;
+        }
         if(AMAP.equals(event.sourcePackage)&&honorPolicy!=null&&!AmapSceneData.isTaxi(event.type)){
             Context c=Targets.appContext();
-            if(event.end)NavigationHapticBridge.emit(c,"end","navigation",false);
-            else if(event.started)NavigationHapticBridge.emit(c,"start","navigation",true);
-            else if(event.title.contains("暂停导航"))NavigationHapticBridge.emit(c,"pause","navigation",true);
-            else if(event.title.contains("恢复导航")||event.title.contains("继续导航"))NavigationHapticBridge.emit(c,"resume","navigation",true);
-            else NavigationHapticBridge.emit(c,"state","navigation",true);
+            if (event.end) {
+                if (event.type == nativeDriveType || event.type == AmapSceneSource.TRANSIT
+                        && event.sourcePackage.equals(transitSourcePackage)) {
+                    NavigationHapticBridge.emit(c,"end","navigation",false);
+                }
+            } else if (event.started && honorPolicy.allows(AMAP)) NavigationHapticBridge.emit(c,"start","navigation",true);
         }
         if(AMAP.equals(event.sourcePackage)&&!event.end){amapAbsentSince=0;scheduleAmapGuard();}
         try {
@@ -370,10 +386,14 @@ public final class AmapFluidBridge {
             if (event.type == AmapSceneSource.DRIVE || event.type == AmapSceneSource.DRIVE_GLASS || event.type == AmapSceneSource.FOOT_RIDE) {
                 if (event.end) {
                     cancelPendingFocus();
-                    if (event.type == nativeDriveType || NATIVE_DRIVE_KEY.equals(activeKey)) {
+                    if (event.type == nativeDriveType) {
                         withdrawNavigation(NATIVE_DRIVE_KEY);
                     }
                 } else if (!event.title.isEmpty()) {
+                    if (tripCards.containsKey(TRANSIT_CARD_ID)) {
+                        if (event.type != AmapSceneSource.FOOT_RIDE) return;
+                        withdrawTrip(TRANSIT_CARD_ID);
+                    }
                     cancelPendingFocus();
                     NavigationText nav = new NavigationText(event.title, event.body,
                             NavigationText.compactSummary(event.title, event.body), "", "");
@@ -386,9 +406,8 @@ public final class AmapFluidBridge {
                         driveProgressIcon = null;
                         lastConnectId = null;
                     }
-                    applyNavigation(NATIVE_DRIVE_KEY, nav, event.meters, event.seconds, event.percent, turnIcon);
+                    applyNavigation(NATIVE_DRIVE_KEY, nav, event.meters, event.seconds, event.percent, turnIcon, true);
                     if (start && NATIVE_DRIVE_KEY.equals(activeKey)) {
-                        if (honorCapsules != null) honorCapsules.nativeNavigationChanged();
                         scheduleTripExpiry(CARD_ID, DRIVE_TIMEOUT_MS);
                         record("drive_event_submitted");
                     }
@@ -528,27 +547,80 @@ public final class AmapFluidBridge {
             }
             alert = fire ? 1 : 0;
         } else if (id == TRANSIT_CARD_ID && honorPolicy != null) {
-            boolean changed = previous != null && (trip.transitIndex != previous.trip.transitIndex
-                    || !transitMilestone(trip.title).equals(transitMilestone(previous.trip.title)));
-            alert = changed && honorPolicy.navigationVibration() ? 1 : 0;
+            alert = 0;
         } else {
             alert = previous == null ? 1 : 0;
         }
-        if(id==TRANSIT_CARD_ID&&honorPolicy!=null&&previous!=null&&alert>0){
-            String stage=trip.title+" "+trip.body;
-            NavigationHapticBridge.emit(Targets.appContext(),stage.contains("下车")||stage.contains("换乘")?"near":"turn",transitMilestone(trip.title),true);
+        if (id == TRANSIT_CARD_ID && honorPolicy != null && !spec.customNotificationText) {
+            spec.customNotificationText = true;
+            spec.notificationTitle = trip.title.isEmpty() ? spec.legacyB1 : trip.title;
+            spec.notificationText = TransitWatchText.distinct(spec.notificationTitle, trip.body, " · ");
         }
         post.invoke(postTarget, FluidCardPayload.build(trip.sourcePackage, trip.title, trip.body, spec, id, id==TRANSIT_CARD_ID&&honorPolicy!=null?0:alert));
+        boolean pulsed = id == TRANSIT_CARD_ID && alertTransit(trip, spec);
+        if (!pulsed && id == TRANSIT_CARD_ID && previous != null && !trip.replay
+                && honorPolicy != null && honorPolicy.navigationVibration()
+                && transitLegArrived(previous.trip, trip) && transitAlerts.add("arrived|" + previous.trip.transitIndex)) {
+            NavigationHapticBridge.emit(Targets.appContext(), "transit", "arrived|" + previous.trip.transitIndex, true);
+            pulsed = true;
+        }
+        if (id == TRANSIT_CARD_ID && honorPolicy != null && !trip.replay && !pulsed) {
+            NavigationHapticBridge.emit(Targets.appContext(), "state", "navigation", true);
+        }
         String sourceKey = notificationKey == null && previous != null ? previous.notificationKey : notificationKey;
         tripCards.put(id, new TripCard(trip, sourceKey, connection, sentTripTime, p1, arr, t3));
+        if (id == TRANSIT_CARD_ID && previous == null && honorCapsules != null) honorCapsules.nativeNavigationChanged();
         if (previous == null) {
             scheduleTripExpiry(id, notificationKey == null ? DRIVE_TIMEOUT_MS : TRIP_TIMEOUT_MS);
         }
         record(id == TAXI_CARD_ID ? "taxi_submitted" : "transit_submitted");
     }
 
-    private static String transitMilestone(String title) {
-        return title.replaceAll("[0-9０-９]+", "#").replaceAll("\\s+", "");
+    private static boolean transitLegArrived(AmapSceneData previous, AmapSceneData next) {
+        if (!previous.sourcePackage.equals(next.sourcePackage) || previous.transitNodes.isEmpty()
+                || !previous.transitNodes.equals(next.transitNodes) || previous.transitIndex < 0
+                || next.transitIndex != previous.transitIndex + 1) return false;
+        JSONObject before = TransitPresentation.validate(previous.transitPresentation);
+        JSONObject after = TransitPresentation.validate(next.transitPresentation);
+        if (before == null || after == null) return false;
+        String from = before.optString("state"), to = after.optString("state");
+        return ("ride".equals(from) || "alight".equals(from) || "transfer".equals(from))
+                && ("transfer_walk".equals(to) || "final_walk".equals(to) || "wait".equals(to));
+    }
+
+    private boolean alertTransit(AmapSceneData trip, FluidTemplateSpec spec) {
+        if (honorPolicy == null || !honorPolicy.allows(trip.sourcePackage) || !honorPolicy.navigationVibration()) return false;
+        String milestone = transitMilestone(trip, spec);
+        if (!milestone.isEmpty() && transitAlerts.add(milestone)) {
+            if (transitAlerts.size() > 32) transitAlerts.remove(transitAlerts.iterator().next());
+            if (!trip.replay) {
+                NavigationHapticBridge.emit(Targets.appContext(), "transit", milestone, true);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static String transitMilestone(AmapSceneData trip, FluidTemplateSpec spec) {
+        JSONObject model = TransitPresentation.validate(trip.transitPresentation);
+        String title = model == null ? trip.title : model.optString("heading");
+        String state = model == null ? "" : model.optString("state");
+        String eta = model == null ? trip.title + " " + trip.body : model.optString("eta") + " " + model.optString("detail");
+        int minutes = TransitWatchText.arrivalMinutes(eta);
+        int stops = FluidTemplateRouter.extractStopsLeft(title);
+        String kind = "";
+        if (title.contains("本站") || title.contains("已到站") || title.contains("请下车")) kind = "arrived";
+        else if (stops <= 2 && (title.contains("换乘") && !title.contains("步行") || state.equals("transfer"))) {
+            kind = "transfer";
+        }
+        else if (stops <= 2 && (title.contains("下车") || state.equals("alight"))) {
+            kind = stops == 2 ? "alight-2"
+                    : stops == 1 || title.contains("下一站") ? "alight-1" : "alight";
+        } else if ((state.equals("wait") || model == null && "realtime-vehicle".equals(spec.sceneName))
+                && (TransitWatchText.imminentArrival(eta) || minutes >= 0 && minutes <= 2)) kind = "vehicle-near";
+        else if (model == null && (spec.stateFingerprint == 8101 || spec.stateFingerprint == 8102
+                || spec.stateFingerprint == 8200)) kind = "stage-" + spec.stateFingerprint;
+        return kind.isEmpty() ? "" : kind + "|" + trip.transitIndex;
     }
 
     private void expireTrip(int id) {
@@ -573,10 +645,14 @@ public final class AmapFluidBridge {
     }
 
     private void withdrawTrip(int id, boolean forceRemove) throws ReflectiveOperationException {
-        if(id==TRANSIT_CARD_ID&&tripCards.containsKey(id))NavigationHapticBridge.emit(Targets.appContext(),"state","navigation",false);
+        if (id == TRANSIT_CARD_ID) {
+            transitAlerts.clear();
+            if (tripCards.containsKey(id)) NavigationHapticBridge.emit(Targets.appContext(),"state","navigation",false);
+        }
         if (tripCards.containsKey(id)) {
             remove.invoke(removeTarget, cardIdentity(tripCards.get(id).trip.sourcePackage,id));
             tripCards.remove(id);
+            if (id == TRANSIT_CARD_ID && honorCapsules != null) honorCapsules.nativeNavigationChanged();
             record(id == TRANSIT_CARD_ID ? "transit_withdrawn" : "taxi_withdrawn");
         } else if (forceRemove && readyConnectId() != null) {
             remove.invoke(removeTarget, cardIdentity(id==TRANSIT_CARD_ID?transitSourcePackage:AMAP,id));
@@ -796,7 +872,7 @@ public final class AmapFluidBridge {
                 });
                 for (StatusBarNotification notification : active) {
                     if (AMAP.equals(notification.getPackageName())) {
-                        updated(notification, false);
+                        updated(notification, false, false);
                     }
                 }
             }
@@ -828,14 +904,18 @@ public final class AmapFluidBridge {
     }
 
     private void updated(StatusBarNotification sbn, boolean removed) {
-        if (sbn == null || !AMAP.equals(sbn.getPackageName())) {
+        updated(sbn, removed, true);
+    }
+
+    private void updated(StatusBarNotification sbn, boolean removed, boolean live) {
+        if (sbn == null || !AMAP.equals(sbn.getPackageName()) || HonorTransitDisplay.NOTIFICATION_TAG.equals(sbn.getTag())) {
             return;
         }
         Runnable task = new Runnable() {
             @Override
             public void run() {
                 try {
-                    apply(sbn, removed);
+                    apply(sbn, removed, live);
                 } catch (Throwable t) {
                     Throwable cause = t.getCause() == null ? t : t.getCause();
                     record("card_failed " + cause.getClass().getSimpleName());
@@ -853,20 +933,14 @@ public final class AmapFluidBridge {
         }
     }
 
-    private void apply(StatusBarNotification sbn, boolean removed) throws Exception {
+    private void apply(StatusBarNotification sbn, boolean removed, boolean live) throws Exception {
         String key = sbn.getKey();
         if (removed) {
             cancelPendingFocus();
             withdrawNavigation(key);
             withdrawNotificationTrips(key);
-            if (key.equals(lastFocusKey) || isAmapNavNotification(sbn)) {
+            if (key.equals(lastFocusKey)) {
                 lastFocusKey = null;
-                if (tripCards.containsKey(TRANSIT_CARD_ID)) {
-                    withdrawTrip(TRANSIT_CARD_ID, true);
-                }
-                if (NATIVE_DRIVE_KEY.equals(activeKey)) {
-                    withdrawNavigation(NATIVE_DRIVE_KEY);
-                }
             }
             return;
         }
@@ -903,9 +977,20 @@ public final class AmapFluidBridge {
         String channel = notification.getChannelId();
         AmapSceneData ordinary = AmapSceneData.fromNotification(title, body,
                 ROUTE_CHANNEL.equals(channel) || Notification.CATEGORY_NAVIGATION.equals(notification.category));
-        if (ordinary != null && ordinary.type != AmapSceneSource.DRIVE) {
+        if (ordinary != null && ordinary.end) {
+            if (activeKey != null) withdrawNavigation(activeKey);
+            return;
+        }
+        if (ordinary != null && (ordinary.type == AmapSceneSource.TRANSIT || AmapSceneData.isTaxi(ordinary.type))) {
             cancelPendingFocus();
             withdrawNavigation(key);
+            TripCard current = tripCards.get(TRANSIT_CARD_ID);
+            if (ordinary.type == AmapSceneSource.TRANSIT && current != null
+                    && !current.trip.transitPresentation.isEmpty()
+                    && SystemClock.elapsedRealtime() - current.updated < NATIVE_DRIVE_PRIORITY_MS) {
+                return;
+            }
+            ordinary.replay = !live;
             applyTripCard(ordinary, key);
             return;
         }
@@ -925,6 +1010,11 @@ public final class AmapFluidBridge {
             withdrawNavigation(key);
             return;
         }
+        if (honorPolicy != null && ordinary != null && ordinary.type == AmapSceneSource.FOOT_RIDE
+                && !NATIVE_DRIVE_KEY.equals(activeKey) && !ordinary.navigationMode.equals(nativeNavigationMode)) {
+            nativeNavigationMode = ordinary.navigationMode;
+            driveProgressIcon = null;
+        }
         lastFocusKey = key;
         lastFocusAt = SystemClock.elapsedRealtime();
         if (NATIVE_DRIVE_KEY.equals(activeKey)
@@ -940,9 +1030,9 @@ public final class AmapFluidBridge {
         int progress = extras.getInt(AmapRouteSource.EXTRA_PROGRESS, -1);
         if (key.equals(activeKey)) {
             cancelPendingFocus();
-            applyNavigation(key, nav, meters, seconds, progress, turnIcon);
+            applyNavigation(key, nav, meters, seconds, progress, turnIcon, live);
         } else {
-            scheduleFocusFallback(key, nav, meters, seconds, progress, turnIcon);
+            scheduleFocusFallback(key, nav, meters, seconds, progress, turnIcon, live);
         }
     }
 
@@ -956,7 +1046,7 @@ public final class AmapFluidBridge {
 
     private synchronized void scheduleFocusFallback(String key, NavigationText nav,
                                                     int meters, int seconds,
-                                                    int progress, byte[] turnIcon) {
+                                                    int progress, byte[] turnIcon, boolean live) {
         if (pendingFocusTask != null) {
             mainHandler.removeCallbacks(pendingFocusTask);
         }
@@ -979,7 +1069,7 @@ public final class AmapFluidBridge {
                             return;
                         }
                         try {
-                            applyNavigation(key, nav, meters, seconds, progress, turnIcon);
+                            applyNavigation(key, nav, meters, seconds, progress, turnIcon, live);
                         } catch (ReflectiveOperationException | RuntimeException e) {
                             recordFocusFailure(e);
                         }
@@ -1000,17 +1090,17 @@ public final class AmapFluidBridge {
         return p != null && !p.trim().isEmpty();
     }
 
-    private static boolean isAmapNavNotification(StatusBarNotification sbn) {
-        Notification n = sbn == null ? null : sbn.getNotification();
-        if (n == null) {
-            return false;
-        }
-        if (ROUTE_CHANNEL.equals(n.getChannelId())
-                || Notification.CATEGORY_NAVIGATION.equals(n.category)
-                || (n.flags & (Notification.FLAG_ONGOING_EVENT | Notification.FLAG_FOREGROUND_SERVICE)) != 0) {
-            return true;
-        }
-        return n.extras != null && n.extras.containsKey(FOCUS_PARAM);
+    private boolean ownsRouteNotice(StatusBarNotification sbn) {
+        Notification notification = sbn.getNotification();
+        if (honorPolicy == null || notification == null || notification.extras == null
+                || !honorPolicy.allows(AMAP)) return false;
+        Bundle extras = notification.extras;
+        String title = clean(extras.getCharSequence(Notification.EXTRA_TITLE));
+        String body = clean(extras.getCharSequence(Notification.EXTRA_TEXT));
+        if (body.isEmpty()) body = clean(extras.getCharSequence(Notification.EXTRA_BIG_TEXT));
+        AmapSceneData trip = AmapSceneData.fromNotification(title, body,
+                ROUTE_CHANNEL.equals(notification.getChannelId()) || Notification.CATEGORY_NAVIGATION.equals(notification.category));
+        return trip != null && !AmapSceneData.isTaxi(trip.type) && !trip.end && readyConnectId() != null;
     }
 
     private void withdrawNotificationTrips(String key) throws ReflectiveOperationException {
@@ -1027,12 +1117,12 @@ public final class AmapFluidBridge {
             return;
         }
         NavigationHapticBridge.emit(Targets.appContext(),"state","navigation",false);
-        if (NATIVE_DRIVE_KEY.equals(key)) {
+                if (NATIVE_DRIVE_KEY.equals(key) || honorPolicy != null) {
             lastNativeDriveAt = 0L;
         }
         remove.invoke(removeTarget, cardIdentity());
         activeKey = null;
-        if (NATIVE_DRIVE_KEY.equals(key) && honorCapsules != null) honorCapsules.nativeNavigationChanged();
+        if (honorCapsules != null) honorCapsules.nativeNavigationChanged();
         lastFocusAt = -DRIVE_TIMEOUT_MS;
         lastTitle = null;
         lastDetail = null;
@@ -1044,7 +1134,11 @@ public final class AmapFluidBridge {
     }
 
     private void applyNavigation(String key, NavigationText nav, int meters, int seconds,
-                                 int progress, byte[] turnIcon) throws ReflectiveOperationException {
+                                 int progress, byte[] turnIcon, boolean live) throws ReflectiveOperationException {
+        if (honorPolicy != null && !honorPolicy.allows(AMAP)) {
+            if (activeKey != null) withdrawNavigation(activeKey);
+            return;
+        }
         if (HonorCardFilter.bareDistance(nav.title, nav.detail) && formatRemaining(meters, seconds).isEmpty()) {
             if (key.equals(activeKey)) withdrawNavigation(key);
             return;
@@ -1071,6 +1165,7 @@ public final class AmapFluidBridge {
         }
 
         boolean first = activeKey == null;
+        int turnMeters = FluidTemplateRouter.distanceMeters(nav.title, nav.detail);
         byte[] logo = readAppIcon();
         Bundle payload;
         if (progress >= 0) {
@@ -1092,30 +1187,42 @@ public final class AmapFluidBridge {
             payload = buildCompatCard(nav, trip, logo, turnIcon);
         }
         if (honorPolicy != null) {
-            String direction=FluidTemplateRouter.turnLabel(nav.title),oldDirection=FluidTemplateRouter.turnLabel(lastTitle);
-            boolean routeAlert = activeKey != null && connectId.equals(lastConnectId) && !direction.isEmpty()
-                    && NavigationAlerts.update(true,oldDirection.hashCode(),direction.hashCode(),lastNavMeters,meters,
-                    distanceBucket(lastNavMeters),distanceBucket(meters),false,false);
             Bundle data = payload.getBundle("fluid_data");
             if (data != null) {
                 data.putBoolean("ohealth_bridge_navigation_card", true);
                 data.putInt(FluidCardPayload.NOTIFY_LEVEL_KEY,0);
             }
-            if(activeKey!=null&&(nav.title.contains("偏离")||nav.title.contains("偏航")||nav.detail.contains("重新规划"))){
-                if(lastTitle==null||(!lastTitle.contains("偏离")&&!String.valueOf(lastDetail).contains("重新规划")))NavigationHapticBridge.emit(Targets.appContext(),"off_route","route",true);
-            }else if(routeAlert)NavigationHapticBridge.emit(Targets.appContext(),direction.equals(oldDirection)?"near":"turn",direction+"/"+distanceBucket(meters),true);
         }
         post.invoke(postTarget, payload);
-
+        if (honorPolicy != null && live) {
+            String direction=FluidTemplateRouter.turnLabel(nav.title + " " + nav.detail);
+            String oldDirection=FluidTemplateRouter.turnLabel(lastTitle + " " + lastDetail);
+            boolean routeAlert = activeKey != null && connectId.equals(lastConnectId) && !direction.isEmpty()
+                    && NavigationAlerts.update(true,oldDirection.hashCode(),direction.hashCode(),lastNavMeters,turnMeters,
+                    distanceBucket(lastNavMeters),distanceBucket(turnMeters),false,false);
+            Context context = Targets.appContext();
+            String cue = nav.title + " " + nav.detail;
+            if (cue.contains("暂停导航")) NavigationHapticBridge.emit(context,"pause","navigation",true);
+            else if (cue.contains("恢复导航") || cue.contains("继续导航")) NavigationHapticBridge.emit(context,"resume","navigation",true);
+            else if (cue.contains("偏离") || cue.contains("偏航") || cue.contains("重新规划")) {
+                String previousCue = lastTitle + " " + lastDetail;
+                if (!previousCue.contains("偏离") && !previousCue.contains("偏航") && !previousCue.contains("重新规划"))
+                    NavigationHapticBridge.emit(context,"off_route","route",true);
+            } else if (routeAlert || first && !direction.isEmpty() && distanceBucket(turnMeters) > 0) {
+                NavigationHapticBridge.emit(context,direction.equals(oldDirection)?"near":"turn",
+                        direction+"/"+distanceBucket(turnMeters),true);
+            } else NavigationHapticBridge.emit(context,"state","navigation",true);
+        }
         activeKey = key;
         lastTitle = nav.title;
         lastDetail = nav.detail;
         lastSummary = nav.summary;
         lastTrip = trip;
         lastProgress = progress;
-        lastNavMeters = meters;
+        lastNavMeters = turnMeters;
         lastTurnIcon = turnIcon;
         lastConnectId = connectId;
+        if (first && honorCapsules != null) honorCapsules.nativeNavigationChanged();
         record((first ? "post_submitted" : "update_submitted") + " app_icon=" + (logo != null)
                 + " turn_icon=" + (turnIcon != null) + " route_metrics=" + !trip.isEmpty()
                 + " route_progress=" + (progress >= 0));
@@ -1144,22 +1251,22 @@ public final class AmapFluidBridge {
                 .setGradient(0xff25334a, 0xff0c1016);
         spec.process = new FluidTemplateSpec.ProcessSpec(1, 1, progress, 0x33ffffff,
                 PROGRESS_COLOR, progressIcon, new String[]{trip.replace(" ", ""), "目的地"});
-        return FluidCardPayload.build(AMAP, nav.summary, detail, spec, CARD_ID, first ? 1 : 0);
+        return FluidCardPayload.build(AMAP, nav.title, detail, spec, CARD_ID, first ? 1 : 0);
     }
 
     private static Bundle buildCompatCard(NavigationText nav, String trip, byte[] logo, byte[] turnIcon) {
         // Watch X3 的兼容卡片会显示第二行，第三行在实机上不可见。
-        String visibleDetail = trip.isEmpty() ? nav.detail : trip;
-        String extraDetail = trip.isEmpty() ? "" : nav.detail;
+        String visibleDetail = nav.detail.isEmpty() ? trip : nav.detail;
+        String extraDetail = nav.detail.isEmpty() ? "" : trip;
         Bundle payload = cardIdentity();
-        payload.putString("sbn_title", nav.summary);
-        payload.putString("sbn_text", visibleDetail.isEmpty() ? nav.title : visibleDetail);
+        payload.putString("sbn_title", nav.title);
+        payload.putString("sbn_text", TransitWatchText.distinct(nav.title, visibleDetail, " · "));
 
         Bundle data = new Bundle();
         data.putString("DEFAULT_C", nav.title);
         data.putString("B", nav.summary);
         data.putString("B1", nav.title);
-        data.putString("C1", nav.title);
+        data.putString("C1", visibleDetail);
         data.putString("C2", visibleDetail);
         if (!extraDetail.isEmpty()) {
             data.putString("C3", extraDetail);
@@ -1175,7 +1282,7 @@ public final class AmapFluidBridge {
         ArrayList<Bundle> texts = new ArrayList<>();
         texts.add(text("B", nav.summary));
         texts.add(text("B1", nav.title));
-        texts.add(text("C1", nav.title));
+        if (!visibleDetail.isEmpty()) texts.add(text("C1", visibleDetail));
         if (!visibleDetail.isEmpty()) {
             texts.add(text("C2", visibleDetail));
         }
@@ -1363,7 +1470,7 @@ public final class AmapFluidBridge {
 
         NavigationText(String title, String detail, String summary, String icon, String darkIcon) {
             this.title = title;
-            this.detail = detail;
+            this.detail = TransitWatchText.distinct(title, detail, " · ");
             this.summary = summary;
             this.icon = icon;
             this.darkIcon = darkIcon;

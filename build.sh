@@ -133,14 +133,21 @@ echo "== 7. zipalign =="
 "$ZIPALIGN" -f 4 "$BUILD/unsigned/base.apk" "$BUILD/unsigned/aligned.apk"
 
 echo "== 8. sign =="
-KS="$ROOT/debug.keystore"
-if [ ! -f "$KS" ]; then
-    keytool -genkeypair -keystore "$KS" -storepass android -keypass android \
-        -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" \
-        -keyalg RSA -keysize 2048 -validity 10000
+if [ -n "${OHEALTH_SIGNING_SCRIPT:-}" ]; then
+    POWERSHELL="$(command -v pwsh.exe || command -v powershell.exe)"
+    "$POWERSHELL" -NoProfile -ExecutionPolicy RemoteSigned -File "$(to_win "$OHEALTH_SIGNING_SCRIPT")" \
+        -InputApk "$(to_win "$BUILD/unsigned/aligned.apk")" -OutputApk "$(to_win "$OUT_APK")"
+else
+    KS="${OHEALTH_KEYSTORE:-$ROOT/debug.keystore}"
+    if [ ! -f "$KS" ]; then
+        [ -z "${OHEALTH_KEYSTORE:-}" ] || { echo "Configured keystore not found" >&2; exit 1; }
+        keytool -genkeypair -keystore "$KS" -storepass android -keypass android \
+            -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" \
+            -keyalg RSA -keysize 2048 -validity 10000
+    fi
+    APKSIGNER sign --ks "$KS" --ks-pass "${OHEALTH_KS_PASS:-pass:android}" \
+        --ks-key-alias "${OHEALTH_KS_ALIAS:-androiddebugkey}" --out "$OUT_APK" "$BUILD/unsigned/aligned.apk"
 fi
-APKSIGNER sign --ks "$KS" --ks-pass pass:android --ks-key-alias androiddebugkey \
-    --out "$OUT_APK" "$BUILD/unsigned/aligned.apk"
 APKSIGNER verify --print-certs "$OUT_APK" | head -2
 
 echo "== done: $OUT_APK =="

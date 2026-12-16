@@ -127,9 +127,8 @@ final class AmapTransitSession {
         if (riding && stops >= 0 && !all.contains("站后") && !instruction.contains("站"))
             add(detail, "剩 " + stops + " 站");
         boolean walking = stage != null && walk(stage);
-        if (!riding && !walking && segment != null && live != null && now - liveAt < LIVE_TIMEOUT) {
-            add(detail, arrival(segment, now));
-        }
+        String eta = !riding && !walking && segment != null && live != null && now - liveAt < LIVE_TIMEOUT
+                ? arrival(segment, now) : "";
         if (segment != null && riding) {
             JSONObject off = segment.optJSONObject("off_station");
             String offName = text(off, "name");
@@ -149,7 +148,7 @@ final class AmapTransitSession {
             if (body.length() > 0) body.append(" · ");
             body.append(part);
         }
-        AmapSceneData result = new AmapSceneData(AmapSceneSource.TRANSIT, false, instruction, body.toString(),
+        AmapSceneData result = new AmapSceneData(AmapSceneSource.TRANSIT, false, instruction, join(body.toString(), eta),
                 -1, card.optInt("pathRemainTime", -1), -1, null, nodes.toString(), index);
         JSONArray displayLegs = new JSONArray();
         try { if(stages!=null) for(int i=0;i<stages.length();i++) displayLegs.put(new JSONObject()
@@ -161,14 +160,15 @@ final class AmapTransitSession {
         String next = riding && !station.isEmpty() && !station.equals("下一站") ? "下一站 " + station : "";
         String destination = riding && !offName.isEmpty() ? offName : station;
         if (destination.equals("下一站")) destination = "";
-        String state = riding ? "ride" : walking ? "walk" : "wait";
+        String state = instruction.contains("换乘") && !walking ? "transfer"
+                : instruction.contains("下车") ? "alight" : riding ? "ride" : walking ? "walk" : "wait";
         String rideDetail = body.toString();
         if (riding && !offName.isEmpty()) {
             boolean transfer = index >= 0 && stages != null && index < stages.length() - 1;
             rideDetail = (transfer ? "换乘站 " : "下车站 ") + offName + " · " + rideDetail;
-            if (stops >= 0 && stops <= 1) state = transfer ? "transfer" : "alight";
+            if (stops >= 0 && stops <= 1 && !state.equals("transfer")) state = transfer ? "transfer" : "alight";
         }
-        result.transitPresentation=TransitPresentation.build(instruction,routeLine,destination,next,rideDetail,"",state,TransitPresentation.color(segment),0,displayLegs,index);
+        result.transitPresentation=TransitPresentation.build(instruction,routeLine,destination,next,rideDetail,eta,state,TransitPresentation.color(segment),0,displayLegs,index);
         try {
             JSONObject presentation = new JSONObject(result.transitPresentation);
             presentation.put("start", segment == null ? "当前位置" : text(segment.optJSONObject("on_station"), "name"));
@@ -196,7 +196,8 @@ final class AmapTransitSession {
         int segIndex=riding?ride:Math.min(segments.length(),group/2);
         boolean finalWalk=!riding && segIndex>=segments.length();
         JSONObject segment=segments.optJSONObject(Math.min(segIndex,segments.length()-1));
-        String line=text(segment,"bus_key_name"), on=text(segment.optJSONObject("on_station"),"name"), off=text(segment.optJSONObject("off_station"),"name");
+        JSONObject boarding = segment.optJSONObject("on_station"), leaving = segment.optJSONObject("off_station");
+        String line=text(segment,"bus_key_name"), on=text(boarding,"name"), off=text(leaving,"name");
         int meters=location.optInt("groupRemainDistance",-1), seconds=location.optInt("pathRemainTime",-1);
         int remaining=reminder==null?-1:reminder.optInt("remainStopNum",-1);
         String next=reminder==null?"":text(reminder,"nextStopName");
@@ -204,7 +205,16 @@ final class AmapTransitSession {
         if(riding){
             heading=remaining==1?"下一站下车":remaining==0?"准备下车":remaining>1?remaining+" 站后下车":"乘坐 "+line;
             station=off; state=remaining<=1&&remaining>=0?(ride<segments.length()-1?"transfer":"alight"):"ride";
-            detail=ride<segments.length()-1?"换乘 "+text(segments.optJSONObject(ride+1),"bus_key_name"):"下车后前往目的地";
+            JSONObject following = segments.optJSONObject(ride + 1);
+            if (following != null && state.equals("transfer")) {
+                detail = join("换乘 " + text(following, "bus_key_name"), direction(following));
+            } else {
+                detail = direction(segment);
+            }
+            if (remaining >= 0 && remaining <= 1) {
+                String door = text(leaving, "open_direction");
+                if (door.contains("开门") && (door.contains("左") || door.contains("右"))) eta = join(eta, door);
+            }
             if(!next.isEmpty())next="下一站 "+next;
         }else if(finalWalk){
             heading=meters>=0&&meters<=80?"即将到达目的地":"步行前往目的地";station=text(plan.optJSONObject("epoi"),"name");state="final_walk";
@@ -213,9 +223,11 @@ final class AmapTransitSession {
             station=on; String port=text(segment.optJSONObject("inport"),"name");
             boolean waiting=meters>=0&&meters<=60; heading=waiting?"候车 · "+line:segIndex==0?"步行前往上车站":"步行换乘";
             state=waiting?"wait":segIndex==0?"walk":"transfer_walk";
-            detail=join(port.isEmpty()?"":port+"进站",join(line,text(segment,"directionName")+"方向"));
+            detail=join(port.isEmpty()?"":port+"进站",join(line,direction(segment)));
             if(!waiting && meters>=0)detail=join("剩 "+distance(meters),detail);
             if(now-liveAt<LIVE_TIMEOUT)eta=arrival(segment,now);
+            String carriage = boarding == null ? "" : text(boarding.optJSONObject("carriage_info"), "desc");
+            if (!carriage.isEmpty()) eta = join(eta, carriage);
         }
         if(seconds>=0)eta=join(eta,"全程剩 "+((seconds+59)/60)+" 分钟");
         JSONArray displayLegs=new JSONArray();StringBuilder nodes=new StringBuilder();int currentIndex=segIndex*2+(riding?1:0);
@@ -242,6 +254,10 @@ final class AmapTransitSession {
         } catch (JSONException ignored) { }
         displayed=true;
         return result;
+    }
+    private static String direction(JSONObject segment) {
+        String direction = text(segment, "directionName");
+        return direction.isEmpty() || direction.endsWith("方向") ? direction : direction + "方向";
     }
     private static String distance(int meters){return meters<0?"":meters<1000?meters+" 米":String.format(java.util.Locale.ROOT,"%.1f 公里",meters/1000f);}
 
@@ -277,8 +293,10 @@ final class AmapTransitSession {
         if ("2".equals(text(segment, "bustype"))) {
             JSONObject match = find(live.optJSONArray("subway"), "lineId", id);
             JSONArray times = match == null ? null : match.optJSONArray("tripTime");
-            JSONObject first = times == null ? null : times.optJSONObject(0);
-            return join(text(first, "orderTiptext"), text(first, "mainTitle"));
+            if (times == null) return "";
+            String first = trainArrival(times.optJSONObject(0));
+            String next = trainArrival(times.optJSONObject(1));
+            return next.isEmpty() || first.isEmpty() ? first : join(first, "下一班 " + next);
         }
         JSONObject rt = live.optJSONObject("realtime");
         JSONObject bus = find(rt == null ? null : rt.optJSONArray("buses"), "line", id);
@@ -290,13 +308,25 @@ final class AmapTransitSession {
             if (sec > 0 && sec <= 86400) {
                 // It is an estimate, never synthesize an arrival or a state transition.
                 long remain = Math.max(Math.min(sec, 60), sec - Math.max(0, now - liveAt) / 1000);
-                return "预计 " + ((remain + 59) / 60) + " 分钟到站";
+                String estimate = "预计 " + ((remain + 59) / 60) + " 分钟到站";
+                JSONObject next = trip.optJSONObject(1);
+                int second = next == null ? -1 : next.optInt("arrival", -1);
+                if (second <= sec || second > 86400) return estimate;
+                long later = Math.max(Math.min(second, 60), second - Math.max(0, now - liveAt) / 1000);
+                return join(estimate, "下一辆 " + ((later + 59) / 60) + " 分钟到站");
             }
             String status = text(first, "main_title");
             if (!status.isEmpty()) return status;
         }
         Object doc = bus.opt("new_doc");
         return doc instanceof JSONObject ? text((JSONObject) doc, "main_title") : "";
+    }
+
+    private static String trainArrival(JSONObject train) {
+        String estimate = text(train, "mainTitle");
+        if (estimate.matches("[0-9]+\\s*分钟?")) return estimate.replaceFirst("分$", "分钟") + "到站";
+        if (estimate.equals("即将") || estimate.equals("即将进站")) return "即将到站";
+        return estimate.matches("[0-9]+") ? "" : estimate;
     }
 
     static boolean sameLine(String a, String b) {

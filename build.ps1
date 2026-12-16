@@ -106,7 +106,17 @@ foreach ($abi in @('arm64-v8a','armeabi-v7a','x86','x86_64')) {
 & "$BT\zipalign.exe" -f 4 "$BUILD\unsigned\base.apk" "$BUILD\unsigned\aligned.apk" | Out-Null
 Write-Output "5 zipalign=$LASTEXITCODE"
 if (Test-Path $OUT) { Remove-Item -Force $OUT }
-java -cp "$BT\lib\apksigner.jar" com.android.apksigner.ApkSignerTool sign --ks $SigningKeystore --ks-pass pass:android --ks-key-alias androiddebugkey --out $OUT "$BUILD\unsigned\aligned.apk" > "$BUILD\log6.txt" 2>&1
+$deviceSigner = $env:OHEALTH_SIGNING_SCRIPT
+if (-not $deviceSigner) {
+    $deviceSigner = [Environment]::GetEnvironmentVariable('OHEALTH_SIGNING_SCRIPT', 'User')
+}
+if ($deviceSigner -and -not $PSBoundParameters.ContainsKey('SigningKeystore')) {
+    if (-not (Test-Path -LiteralPath $deviceSigner -PathType Leaf)) { throw 'Configured signing script not found.' }
+    & $deviceSigner -InputApk "$BUILD\unsigned\aligned.apk" -OutputApk $OUT > "$BUILD\log6.txt" 2>&1
+    if (-not (Test-Path -LiteralPath $OUT -PathType Leaf)) { throw 'Device signing did not produce an APK.' }
+} else {
+    java -cp "$BT\lib\apksigner.jar" com.android.apksigner.ApkSignerTool sign --ks $SigningKeystore --ks-pass pass:android --ks-key-alias androiddebugkey --out $OUT "$BUILD\unsigned\aligned.apk" > "$BUILD\log6.txt" 2>&1
+}
 Write-Output "6 sign=$LASTEXITCODE"
 java -cp "$BT\lib\apksigner.jar" com.android.apksigner.ApkSignerTool verify $OUT 2>&1 | Select-Object -First 2
 Get-Item $OUT | Select-Object Name, Length

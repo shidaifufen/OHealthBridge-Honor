@@ -7,7 +7,10 @@ BT="${ANDROID_BUILD_TOOLS:-$SDK/build-tools/34.0.0}"
 AJAR="$SDK/platforms/android-${ANDROID_API:-35}/android.jar"
 R8="${R8_JAR:-$MODULE/../toolchain/r8-8.13.17.jar}"
 KEYSTORE="${OHEALTH_KEYSTORE:-$MODULE/debug.keystore}"
-[ -f "$KEYSTORE" ] || { echo "Build the main module first, or set OHEALTH_KEYSTORE to the same signing key." >&2; exit 1; }
+if [ -z "${OHEALTH_SIGNING_SCRIPT:-}" ] && [ ! -f "$KEYSTORE" ]; then
+    echo "Build the main module first, or configure its signing key." >&2
+    exit 1
+fi
 BUILD="$ROOT/build"
 rm -rf "$BUILD/classes" "$BUILD/dex"
 mkdir -p "$BUILD/classes" "$BUILD/dex"
@@ -22,5 +25,13 @@ fi
 "$BT/aapt" package -f -M "$BUILD/AndroidManifest.xml" -S "$ROOT/res" -I "$AJAR" -F "$BUILD/base.apk"
 (cd "$BUILD/dex" && "$BT/aapt" add "$BUILD/base.apk" classes.dex)
 "$BT/zipalign" -f 4 "$BUILD/base.apk" "$BUILD/aligned.apk"
-java -cp "$BT/lib/apksigner.jar" com.android.apksigner.ApkSignerTool sign --ks "$KEYSTORE" --ks-pass pass:android --ks-key-alias androiddebugkey --out "$ROOT/WatchLocalVoice-0.6.apk" "$BUILD/aligned.apk"
-java -cp "$BT/lib/apksigner.jar" com.android.apksigner.ApkSignerTool verify "$ROOT/WatchLocalVoice-0.6.apk"
+if [ -n "${OHEALTH_SIGNING_SCRIPT:-}" ]; then
+    POWERSHELL="$(command -v pwsh.exe || command -v powershell.exe)"
+    "$POWERSHELL" -NoProfile -ExecutionPolicy RemoteSigned -File "$(cygpath -m "$OHEALTH_SIGNING_SCRIPT")" \
+        -InputApk "$(cygpath -m "$BUILD/aligned.apk")" -OutputApk "$(cygpath -m "$ROOT/WatchLocalVoice-0.8.apk")"
+else
+    java -cp "$BT/lib/apksigner.jar" com.android.apksigner.ApkSignerTool sign --ks "$KEYSTORE" \
+        --ks-pass "${OHEALTH_KS_PASS:-pass:android}" --ks-key-alias "${OHEALTH_KS_ALIAS:-androiddebugkey}" \
+        --out "$ROOT/WatchLocalVoice-0.8.apk" "$BUILD/aligned.apk"
+fi
+java -cp "$BT/lib/apksigner.jar" com.android.apksigner.ApkSignerTool verify "$ROOT/WatchLocalVoice-0.8.apk"

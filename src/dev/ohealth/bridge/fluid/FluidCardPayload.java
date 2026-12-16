@@ -105,7 +105,8 @@ final class FluidCardPayload {
 
         // 8) 旧协议扁平键 + DEFAULT_C 兜底
         final String titleSafe = !spec.notificationTitle.isEmpty()?spec.notificationTitle:title == null ? "" : title;
-        final String textSafe = !spec.notificationText.isEmpty()?spec.notificationText:text == null ? "" : text;
+        final String textSafe = spec.customNotificationText || !spec.notificationText.isEmpty()
+                ? spec.notificationText : text == null ? "" : text;
         final String defC = !spec.defaultC.isEmpty() ? spec.defaultC
                 : (!titleSafe.isEmpty() ? titleSafe : pkg);
         fluidData.putString(DEFAULT_C, defC);
@@ -116,7 +117,7 @@ final class FluidCardPayload {
         }
         if (!spec.legacyC1.isEmpty()) {
             fluidData.putString("C1", spec.legacyC1);
-        } else if (!textSafe.isEmpty()) {
+        } else if (!spec.customNotificationText && !textSafe.isEmpty()) {
             fluidData.putString("C1", textSafe);
         }
         if (!spec.legacyC2.isEmpty()) {

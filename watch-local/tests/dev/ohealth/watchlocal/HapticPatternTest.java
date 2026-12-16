@@ -2,7 +2,7 @@ package dev.ohealth.watchlocal;
 public final class HapticPatternTest {
  private static int count;private static void check(boolean value,String label){count++;if(!value)throw new AssertionError(label);}
  public static void main(String[] args){
-  for(String event:new String[]{"start","end","turn","near","off_route","pause","test"})check(HapticPattern.shouldPulse(event),event);
+  for(String event:new String[]{"start","end","turn","near","transit","off_route","pause","test"})check(HapticPattern.shouldPulse(event),event);
   for(String event:new String[]{"state","settings","resume","noise","",null})check(!HapticPattern.shouldPulse(event),"silent "+event);
   check(HapticPattern.timings("gentle").length==4,"two pulses");
   check(HapticPattern.timings("gentle")[1]<HapticPattern.timings("strong")[1],"fallback duration contrast");

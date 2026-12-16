@@ -17,6 +17,8 @@ final class AmapSceneData {
     final String navigationMode;
     String transitPresentation = "";
     boolean started;
+    boolean replay;
+    boolean transitNotice;
     String sourcePackage = "com.autonavi.minimap";
 
     AmapSceneData(int type, boolean end, String title, String body, int meters, int seconds, int percent) {
@@ -80,6 +82,10 @@ final class AmapSceneData {
 
     static AmapSceneData fromNotification(String title, String body, boolean routeChannel) {
         String all = title + " " + body;
+        String mode = AmapNativeNavigation.mode(all);
+        if (routeChannel && has(all, "导航已结束", "已结束导航", "已退出导航")) {
+            return end("car".equals(mode) ? AmapSceneSource.DRIVE : AmapSceneSource.FOOT_RIDE);
+        }
         if (has(all, "司机已接单", "接驾中", "等待接驾", "司机正在", "司机已到达",
                 "司机距", "司机距离", "正在派单", "正在叫车", "正在为您叫车", "乘车中",
                 "乘客已上车", "已上车前往", "订单已取消", "订单已完成", "行程已结束")
@@ -92,9 +98,10 @@ final class AmapSceneData {
                 || (has(all, "公交导航", "地铁导航") && has(all, "站", "开往"))) {
             return fromText(AmapSceneSource.TRANSIT, title, body);
         }
-        if (routeChannel && FluidTemplateRouter.distanceMeters(all, "") >= 0
-                && !FluidTemplateRouter.turnLabel(all).isEmpty()) {
-            return fromText(AmapSceneSource.DRIVE, title, body);
+        if (routeChannel && (!FluidTemplateRouter.turnLabel(all).isEmpty()
+                || has(all, "偏离路线", "重新规划", "暂停导航", "恢复导航", "继续导航", "到达目的地"))) {
+            return new AmapSceneData("car".equals(mode) ? AmapSceneSource.DRIVE : AmapSceneSource.FOOT_RIDE,
+                    false, title, body, -1, -1, -1, null, "", -1, mode);
         }
         return null;
     }
@@ -114,6 +121,10 @@ final class AmapSceneData {
         }
         try {
             JSONObject root = new JSONObject(payload);
+            if (type == AmapSceneSource.FOOT_RIDE) {
+                AmapSceneData footRide = AmapNativeNavigation.footRide(payload);
+                if (footRide != null) return footRide;
+            }
             JSONObject source = child(root, "message");
             source = child(source, "data");
             if (type == AmapSceneSource.DRIVE_GLASS
@@ -241,11 +252,23 @@ final class AmapSceneData {
             if (!distance.isEmpty()) {
                 distance += first(source, "unit", "distanceUnit");
             }
+            if (type == AmapSceneSource.FOOT_RIDE) {
+                String mode = source.optInt("route_type", -1) == 1 ? "bike"
+                        : source.optInt("route_type", -1) == 0 ? "walk" : AmapNativeNavigation.mode(action + " " + road);
+                return fromText(type, join(distance, action), road, remain, seconds,
+                        AmapRouteSource.routeProgress(total, remain), mode);
+            }
             return fromText(type, join(distance, action), road, remain, seconds,
                     AmapRouteSource.routeProgress(total, remain));
         } catch (JSONException ignored) {
             return null;
         }
+    }
+
+    private static AmapSceneData fromText(int type, String title, String body, int meters,
+                                         int seconds, int percent, String mode) {
+        if (title.isEmpty() && body.isEmpty()) return null;
+        return new AmapSceneData(type, false, title, body, meters, seconds, percent, null, "", -1, mode);
     }
 
     private static JSONObject child(JSONObject source, String key) throws JSONException {

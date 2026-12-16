@@ -82,8 +82,8 @@ final class FluidTemplateRouter {
             "(?:在|至|到)\\s*([\\u4e00-\\u9fa5A-Za-z0-9]{2,10}?)(?:站)?\\s*(?:换乘|转乘)");
 
     private static final Pattern STOPS_LEFT_PATTERN = Pattern.compile(
-            "(?:还有|距离下车|距下车|距离目的地|距目的地|距|剩余|剩|还差|再坐)\\s*(\\d{1,2}|两|一)\\s*站"
-                    + "|(\\d{1,2}|两|一)\\s*站(?:后下车|后换乘|下车|换乘|到达|到站)");
+            "(?:还有|距离下车|距下车|距离目的地|距目的地|距|剩余|剩|还差|再坐)\\s*([0-9]{1,2}|[一二两三四五六七八九十])\\s*站"
+                    + "|([0-9]{1,2}|[一二两三四五六七八九十])\\s*站(?:后下车|后换乘|下车|换乘|到达|到站)");
 
     private static final Pattern NEXT_STATION_PATTERN = Pattern.compile(
             "(?:下一站|即将到达|到达|当前站)[：:\\s]*([\\u4e00-\\u9fa5A-Za-z0-9]{2,10})");
@@ -523,11 +523,12 @@ final class FluidTemplateRouter {
         int color = model.optInt("color", 0xff2692ee);
         TransitWatchText text=TransitWatchText.build(state,heading,station,line,next,detail,eta,trip.meters);
         // Watch compact public-transit uses C2 as its body; C1 may only appear after expansion.
-        spec.addText("B1",text.action).addText("C1",text.target).addText("C2",text.preview).addText("C3",text.extra);
+        spec.addText("B1",text.action).addText("C2",text.preview).addText("C3",text.extra);
         spec.indicatorText = text.action;
         spec.addText("B", spec.indicatorText).addImage("A1", icon, false).addImage("D1", icon, false);
-        spec.legacyB1=text.action;spec.legacyC1=text.target;spec.legacyC2=text.preview;spec.defaultC=text.action;
+        spec.legacyB1=text.action;spec.legacyC2=text.preview;spec.defaultC=text.action;
         spec.notificationTitle=text.action;spec.notificationText=text.preview;
+        spec.customNotificationText = true;
         spec.setGradient(0xff123746, 0xff12202b);
         String from = model.optString("start", "当前位置");
         String to = model.optString("end", station);
@@ -1708,8 +1709,8 @@ final class FluidTemplateRouter {
         }
     }
 
-    /** 提取公交/地铁剩余站数（支持阿拉伯数字及 "两"/"一"）；未匹配返回 -1。 */
-    private static int extractStopsLeft(String text) {
+    /** 提取公交/地铁剩余站数；未匹配返回 -1。 */
+    static int extractStopsLeft(String text) {
         if (text == null || text.isEmpty()) {
             return -1;
         }
@@ -1727,9 +1728,8 @@ final class FluidTemplateRouter {
         if ("两".equals(token)) {
             return 2;
         }
-        if ("一".equals(token)) {
-            return 1;
-        }
+        int digit = "零一二三四五六七八九十".indexOf(token);
+        if (digit >= 0) return digit;
         return safeInt(token, -1);
     }
 

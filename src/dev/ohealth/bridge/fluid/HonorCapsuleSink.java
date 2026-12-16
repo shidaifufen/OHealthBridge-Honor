@@ -141,7 +141,9 @@ final class HonorCapsuleSink {
                 // An ended/placeholder-only update must not leave the previous detailed card alive.
                 withdraw(key); return;
             }
-            boolean amapNavigation = AmapRouteSource.AMAP_PACKAGE.equals(pkg) && "navigation".equals(spec.sceneName);
+            boolean amapNavigation = AmapRouteSource.AMAP_PACKAGE.equals(pkg)
+                    && ("navigation".equals(spec.sceneName) || "public-transit".equals(spec.sceneName)
+                    || "transit-arrive".equals(spec.sceneName) || "realtime-vehicle".equals(spec.sceneName));
             if (amapNavigation && nativeNavigation.getAsBoolean()) { withdraw(key); return; }
             if (progress >= 0 && progress <= 100 && spec.process == null) {
                 spec.process = new FluidTemplateSpec.ProcessSpec(1, 1, progress, 0x33ffffff, 0xff009dff, null, new String[]{"", ""});

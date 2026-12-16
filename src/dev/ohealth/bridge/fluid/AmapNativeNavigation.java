@@ -8,11 +8,12 @@ final class AmapNativeNavigation {
         if (payload == null || payload.length() > AmapSceneSource.MAX_PAYLOAD) return null;
         try {
             JSONObject root = new JSONObject(payload), body = root.optJSONObject("eventBody");
-            if (body == null) return null;
             if (root.optInt("eventType", -1) == 2) return AmapSceneData.end(AmapSceneSource.FOOT_RIDE);
+            if (body == null) return null;
             String title = clean(body.optString("first_desc")), detail = clean(body.optString("second_desc"));
             String turn = turn(body.optString("icon"));
-            if (!turn.isEmpty() && FluidTemplateRouter.turnLabel(title + " " + detail).isEmpty()) title = (title + " " + turn).trim();
+            if (!turn.isEmpty() && FluidTemplateRouter.turnLabel(title).isEmpty()
+                    && FluidTemplateRouter.turnLabel(detail).isEmpty()) title = (title + " " + turn).trim();
             if (title.isEmpty()) { title = detail; detail = ""; }
             if (title.isEmpty()) return null;
             int total = body.optInt("route_total_dist", -1), meters = body.optInt("route_remain_dist", -1);
@@ -20,6 +21,11 @@ final class AmapNativeNavigation {
                     body.optInt("route_remain_time", -1), AmapRouteSource.routeProgress(total, meters),
                     null, "", -1, body.optInt("route_type", 0) == 1 ? "bike" : "walk");
         } catch (org.json.JSONException e) { return null; }
+    }
+    static String mode(String text) {
+        if (text.contains("骑行") || text.contains("自行车") || text.contains("电动车")) return "bike";
+        if (text.contains("步行")) return "walk";
+        return "car";
     }
     static AmapSceneData drive(JSONObject root) {
         JSONObject body = root == null ? null : root.optJSONObject("intentEntity");

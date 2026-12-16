@@ -1,0 +1,4 @@
+<resources>
+    <string name="wrist_gesture_service">双翻腕控制</string>
+    <string name="wrist_gesture_accessibility_description">亮屏解锁时执行选定的双翻腕动作，如返回或回表盘。</string>
+</resources>

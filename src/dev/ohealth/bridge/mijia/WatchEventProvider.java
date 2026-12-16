@@ -10,6 +10,10 @@ public final class WatchEventProvider extends ContentProvider {
   if(!"haptic".equals(method)||extras==null||extras.getString("query","").length()>1024)throw new IllegalArgumentException("Invalid event");
   long token=Binder.clearCallingIdentity();
   try{return c.getContentResolver().call(Uri.parse("content://dev.ohealth.watchlocal.relay"),"haptic",null,extras);}
+  catch(IllegalArgumentException unavailable){
+   Bundle result=new Bundle();result.putBoolean("ok",false);result.putString("error","phone_companion_unavailable");
+   result.putString("message","手机联动桥不可用，请打开联动桥后重试");return result;
+  }
   finally{Binder.restoreCallingIdentity(token);}
  }
  public Cursor query(Uri u,String[]p,String s,String[]a,String o){return null;}public String getType(Uri u){return null;}public Uri insert(Uri u,ContentValues v){return null;}public int delete(Uri u,String s,String[]a){return 0;}public int update(Uri u,ContentValues v,String s,String[]a){return 0;}

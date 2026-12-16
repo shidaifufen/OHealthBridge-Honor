@@ -10,7 +10,7 @@ final class TransitWatchText {
     private static final Pattern DISTANCE=Pattern.compile("(?:剩|步行)\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(公里|千米|米|km|m)",Pattern.CASE_INSENSITIVE);
     private static final Pattern PORT=Pattern.compile("([A-Za-z][A-Za-z0-9]*口|[0-9]+号口|[东南西北]口)(进站|出站)?");
     private static final Pattern DIRECTION=Pattern.compile("([^·，,\\n]+)方向");
-    private static final Pattern ARRIVAL=Pattern.compile("([0-9]+)\\s*分钟到站");
+    private static final Pattern ARRIVAL=Pattern.compile("([0-9]+)\\s*分(?:钟)?\\s*(?:后)?到站");
 
     private TransitWatchText(String action,String target,String route,String extra){
         this.action=action;this.target=target;this.route=route;this.extra=extra;
@@ -42,18 +42,56 @@ final class TransitWatchText {
             action=heading.startsWith("即将")?"即将到达":join("步行",distance," ");
             target=join(station,port.isEmpty()?"":port+"出站"," · ");
         }else if(state.equals("wait")){
-            Matcher arrival=ARRIVAL.matcher(eta);action=arrival.find()?arrival.group(1)+"分钟到站":"候车中";
+            int minutes = arrivalMinutes(eta);
+            action=imminentArrival(eta)?"即将到站":minutes>=0?minutes+"分钟到站":"候车中";
             target=join(station,port.isEmpty()?"":port+"进站"," · ");
         }else if(state.equals("ride")||state.equals("transfer")||state.equals("alight")){
             action=heading.replaceAll("\\s+","");
             if(state.equals("transfer"))action=action.replace("下车","换乘");
             if(action.isEmpty())action=state.equals("transfer")?"准备换乘":state.equals("alight")?"准备下车":"乘车中";
-            target=station.isEmpty()?"":station+(state.equals("transfer")?"换乘":"下车");
-            route=join(next,detail," · ");
-            if(route.isEmpty())route=shortLine;
+            target=station.replaceFirst("^(?:下一站|下车站|换乘站)\\s*","")
+                    .replaceFirst("(?:换乘|下车)$","").trim();
+            String transfer = "";
+            for (String part : detail.split(" · ")) {
+                if (part.matches("(?:去|请)?(?:换乘|转乘)\\s*.+") && !part.startsWith("换乘站")
+                        && (target.isEmpty() || !part.contains(target))) {
+                    transfer = part;
+                    break;
+                }
+            }
+            if (state.equals("transfer") && !transfer.isEmpty()) route=join(transfer,direction," · ");
+            else if (!next.isEmpty() && !next.equals("下一站") && (target.isEmpty() || !next.contains(target)))
+                route=join(next,route," · ");
+            if (target.isEmpty() && !next.equals("下一站")) target=next;
         }
         if(action.isEmpty())action="行程进行中";
-        return new TransitWatchText(action,target,route,extra);
+        return new TransitWatchText(action,distinct(action,target," · "),distinct(join(action,target," "),route," · "),
+                distinct(action,extra," · "));
+    }
+    static String distinct(String title, String body, String separator) {
+        java.util.LinkedHashMap<String, String> parts = new java.util.LinkedHashMap<>();
+        String primary = comparable(title);
+        if (body != null) for (String raw : body.split("[·•\\n]+")) {
+            String part = clean(raw), key = comparable(part);
+            if (!key.isEmpty() && !primary.contains(key)) parts.putIfAbsent(key, part);
+        }
+        return String.join(separator, parts.values());
+    }
+    private static String comparable(String value) {
+        return clean(value).replaceAll("[\\p{Punct}\\p{IsPunctuation}\\s]+","")
+                .replace("请准备在","").replace("请准备","").replace("请","").replace("预计","");
+    }
+    static int arrivalMinutes(String text) {
+        Matcher match = ARRIVAL.matcher(firstVehicleText(text));
+        if (!match.find()) return -1;
+        try { return Integer.parseInt(match.group(1)); }
+        catch (NumberFormatException ignored) { return -1; }
+    }
+    static boolean imminentArrival(String text) {
+        return firstVehicleText(text).contains("即将到站");
+    }
+    private static String firstVehicleText(String text) {
+        return text == null ? "" : text.split("下一[班辆趟]|第\\s*2\\s*[辆班趟]", 2)[0];
     }
     private static String clean(String value){return value==null?"":value.replaceAll("[\\p{Cntrl}]"," ").trim();}
     private static String join(String first,String second,String separator){return first.isEmpty()?second:second.isEmpty()?first:first+separator+second;}

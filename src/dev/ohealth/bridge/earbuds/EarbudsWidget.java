@@ -7,6 +7,13 @@ import android.widget.RemoteViews;
 import org.json.*;
 public final class EarbudsWidget extends AppWidgetProvider {
     static final int ID=0x45415242;
+    private static final String ACTION_CYCLE = "dev.ohealth.bridge.EARBUD_CYCLE";
+    private static final String ACTION_EXPAND = "dev.ohealth.bridge.EARBUD_EXPAND";
+    static final String CYCLE_MASK = "notification_cycle_mask";
+    static final String[] MODES = {"降噪", "关闭", "通透", "自适应"};
+    static int cycleMask(Context context) {
+        return context.getSharedPreferences("native_earbuds", 0).getInt(CYCLE_MASK, EarbudCycle.DEFAULT_MASK);
+    }
     static JSONObject state(Context c){try{
         android.content.SharedPreferences p=c.getSharedPreferences("native_earbuds",0);JSONObject current=new JSONObject(p.getString("state","{}"));
         if(!current.optBoolean("connected")){String last=p.getString("last_state","");if(!last.isEmpty())current=new JSONObject(last).put("connected",false);}
@@ -21,7 +28,16 @@ public final class EarbudsWidget extends AppWidgetProvider {
         m.updateAppWidget(widgetId,dev.ohealth.bridge.widget.ResponsiveWidget.render(c,options,
                 (w,h)->view(c,false,true,dev.ohealth.bridge.widget.ResponsiveWidget.earbudLayout(w,h))));
     }
-    public void onReceive(Context c,Intent i){super.onReceive(c,i);if("dev.ohealth.bridge.EARBUD_MODE".equals(i.getAction())){
+    public void onReceive(Context c,Intent i){super.onReceive(c,i);
+        if (ACTION_CYCLE.equals(i.getAction())) {
+            JSONObject current = state(c);
+            if (connected(current)) {
+                int next = EarbudCycle.next(current.optInt("mode", -1), cycleMask(c) & current.optInt("mode_mask", 0));
+                if (next >= 0) request(c, "mode", next);
+            }
+            return;
+        }
+        if("dev.ohealth.bridge.EARBUD_MODE".equals(i.getAction())){
         boolean reconnect=i.getBooleanExtra("reconnect",false);
         if(reconnect&&!connected(state(c))){
             boolean needsConnection=!connected(state(c));
@@ -52,7 +68,7 @@ public final class EarbudsWidget extends AppWidgetProvider {
     private static RemoteViews view(Context c,boolean collapsed,boolean fromWidget,String layout){
         boolean tiles=layout.equals("earbuds_widget")||layout.equals("earbuds_widget_wide");
         JSONObject s=state(c);boolean connected=connected(s);int selected=connected?s.optInt("mode",-1):-1;
-        String[] modes={"降噪","关闭","通透","自适应"},icons={"anc","off","transparency","adaptive"};
+        String[] modes=MODES,icons={"anc","off","transparency","adaptive"};
         RemoteViews v=new RemoteViews(c.getPackageName(),res(c,"layout",layout));
         try{String art=s.optString("artwork","");if(!art.isEmpty()){byte[] bytes=android.util.Base64.decode(art,android.util.Base64.DEFAULT);android.graphics.Bitmap bitmap=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length);if(bitmap!=null)v.setImageViewBitmap(id(c,"earbuds_product"),bitmap);}}catch(Exception ignored){}
         v.setTextViewText(id(c,"earbuds_name"),s.optString("name","AirPods"));v.setTextViewText(id(c,"earbuds_current_mode"),!connected?(c.getSharedPreferences("native_earbuds",0).getBoolean("connecting",false)?"连接中":"未连接"):selected>=0&&selected<4?modes[selected]:"已连接");
@@ -63,6 +79,15 @@ public final class EarbudsWidget extends AppWidgetProvider {
             if(tiles){v.setTextViewText(id(c,"earbuds_value"+i),value);v.setTextViewText(id(c,"earbuds_label"+i),names[i]+(known&&charging!=null&&charging.optInt(i)==1?" ϟ":""));v.setProgressBar(id(c,"earbuds_bar"+i),100,known?p:0,false);}
         }
         if(!tiles)v.setTextViewText(id(c,"earbuds_summary"),connected?summary:fromWidget?"点模式连接上次耳机":"点击查看耳机设置");
+        if (collapsed) {
+            int next = connected ? EarbudCycle.next(selected, cycleMask(c) & s.optInt("mode_mask", 0)) : -1;
+            int badge = id(c, "earbuds_current_mode");
+            v.setBoolean(badge, "setEnabled", next >= 0);
+            v.setContentDescription(badge, next >= 0 ? "切换为" + MODES[next] : "没有其他可切换模式");
+            Intent cycle = new Intent(c, EarbudsWidget.class).setAction(ACTION_CYCLE);
+            v.setOnClickPendingIntent(badge, next >= 0 ? PendingIntent.getBroadcast(c, 25, cycle,
+                    PendingIntent.FLAG_IMMUTABLE) : null);
+        }
         if(!collapsed)for(int i=0;i<4;i++){
             boolean on=i==selected, available=(connected&&(s.optInt("mode_mask",15)&(1<<i))!=0)||(!connected&&fromWidget&&!s.optString("target").isEmpty());int root=id(c,"earbuds_mode"+i);
             v.setInt(root,"setBackgroundResource",res(c,"drawable",on?"earbuds_segment_selected":"earbuds_segment"));
@@ -73,7 +98,8 @@ public final class EarbudsWidget extends AppWidgetProvider {
             Intent action=new Intent(c,EarbudsWidget.class).setAction("dev.ohealth.bridge.EARBUD_MODE").putExtra("mode",i).putExtra("reconnect",fromWidget);
             v.setOnClickPendingIntent(root,PendingIntent.getBroadcast(c,i+(fromWidget?10:0),action,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE));
         }
-        v.setOnClickPendingIntent(id(c,"earbuds_name"),PendingIntent.getActivity(c,0,new Intent(c,EarbudsActivity.class),PendingIntent.FLAG_IMMUTABLE));return v;
+        if (!collapsed) v.setOnClickPendingIntent(id(c,"earbuds_name"),PendingIntent.getActivity(c,0,new Intent(c,EarbudsActivity.class),PendingIntent.FLAG_IMMUTABLE));
+        return v;
     }
     static void refresh(Context c){
         RemoteViews expanded=view(c,false,false);JSONObject s=state(c);
@@ -82,7 +108,9 @@ public final class EarbudsWidget extends AppWidgetProvider {
         NotificationManager nm=c.getSystemService(NotificationManager.class);
         if(!connected(s)||!c.getSharedPreferences("native_earbuds",0).getBoolean("notification",false)){nm.cancel(ID);return;}
         nm.createNotificationChannel(new NotificationChannel("native_earbuds","耳机控制",NotificationManager.IMPORTANCE_LOW));
+        Intent expand = new Intent(c, EarbudsWidget.class).setAction(ACTION_EXPAND);
         try{nm.notify(ID,new Notification.Builder(c,"native_earbuds").setSmallIcon(android.R.drawable.ic_lock_silent_mode_off).setContentTitle(s.optString("name","AirPods")).setOnlyAlertOnce(true).setOngoing(true)
-                .setCustomContentView(view(c,true)).setCustomBigContentView(expanded).setContentIntent(PendingIntent.getActivity(c,0,new Intent(c,EarbudsActivity.class),PendingIntent.FLAG_IMMUTABLE)).build());}catch(RuntimeException ignored){}
+                .setCustomContentView(view(c,true)).setCustomBigContentView(expanded)
+                .setContentIntent(PendingIntent.getBroadcast(c, 26, expand, PendingIntent.FLAG_IMMUTABLE)).build());}catch(RuntimeException ignored){}
     }
 }

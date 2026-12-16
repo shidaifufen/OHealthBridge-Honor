@@ -50,7 +50,7 @@ public final class WatchInstallerActivity extends Activity implements SharedPref
         Button cancel=Miuix.button(this,"取消 / 断开");cancel.setOnClickListener(v->cancel());
         Button disable=action("关闭网络调试",()->runTask(false,true));root.addView(Miuix.actionGrid(this,cancel,disable));
         root.addView(Miuix.noteRow(this,"安装按所选顺序进行，保留已有应用数据。签名冲突、版本降级或不兼容会显示具体原因；不会自动卸载旧应用。支持单个 APK，不支持 APKS/XAPK 分包。"));
-        root.addView(Miuix.noteRow(this,"手机与手表安装联动桥 0.6 后，可通过已配对蓝牙桥同步 Wi-Fi 地址。需要手机接收端与手表联动服务运行；同步 IP 不会自动开启网络调试。无 Root 手表重启后，调试端口仍可能需要重新开启。"));
+        root.addView(Miuix.noteRow(this,"手机与手表安装联动桥（0.5 起）后，可通过已配对蓝牙桥同步 Wi-Fi 地址。需要两端联动服务运行；同步 IP 不会自动开启网络调试。无 Root 手表重启后，调试端口可能需要重新开启。"));
         if(getIntent().hasExtra("address"))address.setText(getIntent().getStringExtra("address"));
         readShare(getIntent());
         getSharedPreferences("watch_install_endpoint",0).registerOnSharedPreferenceChangeListener(this);applySyncedAddress();

@@ -23,11 +23,20 @@ public final class TransitWatchTextTest {
         check(tripEta.action.equals("候车中"),"trip ETA does not become a vehicle arrival estimate");
         TransitWatchText ride=TransitWatchText.build("ride","3 站后下车","石厦","7号线","下一站 皇岗村","换乘 3号线","",-1);
         check(ride.action.equals("3站后下车"),"remaining stops are prominent");
-        check(ride.target.equals("石厦下车"),"alighting station is explicit");
+        check(ride.target.equals("石厦"),"station is retained without repeating the title action");
         check(ride.route.contains("下一站 皇岗村"),"next stop remains distinct from alighting station");
         TransitWatchText transfer=TransitWatchText.build("transfer","下一站下车","石厦","7号线","下一站 石厦","换乘 3号线","",-1);
         check(transfer.action.equals("下一站换乘"),"transfer action takes priority near transfer station");
-        check(transfer.target.equals("石厦换乘"),"transfer station is explicit");
+        check(transfer.target.equals("石厦"),"transfer station is retained without repeating the title action");
+        check(transfer.preview.equals("石厦\n换乘 3号线"),"transfer avoids duplicating the station");
+        check(TransitWatchText.distinct("请准备在两站后下车","请准备在两站后下车"," · ").isEmpty(),
+                "screenshot title and text collapse to one line");
+        check(TransitWatchText.distinct("两站后下车","请准备在两站后下车 · 华新 · 华新"," · ").equals("华新"),
+                "normalize polite prefix and keep the unique station");
+        check(TransitWatchText.arrivalMinutes("预计 2 分钟到站 · 全程剩 35 分钟")==2,"vehicle ETA is explicit");
+        check(TransitWatchText.arrivalMinutes("全程剩 35 分钟")==-1,"trip ETA is not vehicle ETA");
+        check(TransitWatchText.arrivalMinutes("即将到站 · 下一班 7 分钟到站")==-1,"next vehicle cannot replace the imminent one");
+        check(TransitWatchText.imminentArrival("即将到站 · 下一班 7 分钟到站"),"imminent first vehicle stays primary");
         TransitWatchText walkingTransfer=TransitWatchText.build("transfer_walk","步行换乘","岗厦北","2号线","","剩 230 米 · E口进站 · 赤湾方向","",230);
         check(walkingTransfer.action.equals("步行换乘 230米"),"walking transfer uses segment distance");
         check(walkingTransfer.target.equals("岗厦北 · E口进站"),"transfer entrance retained");

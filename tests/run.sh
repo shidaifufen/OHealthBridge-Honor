@@ -10,6 +10,7 @@ TEST_CLASSES="$ROOT/build/tests"
 mkdir -p "$TEST_CLASSES"
 tests=(
  dev.ohealth.bridge.HealthInterfaceResolverTest
+ dev.ohealth.bridge.earbuds.EarbudCycleTest
  dev.ohealth.bridge.fluid.HonorMilestoneTrackerTest
  dev.ohealth.bridge.fluid.HonorCardFilterTest
  dev.ohealth.bridge.fluid.TransitWatchTextTest
@@ -27,3 +28,8 @@ javac -encoding UTF-8 -d "$TEST_CLASSES" \
  "$ROOT/watch-local/src/dev/ohealth/watchlocal/HapticPattern.java" \
  "$ROOT/watch-local/tests/dev/ohealth/watchlocal/HapticPatternTest.java"
 java -cp "$TEST_CLASSES" dev.ohealth.watchlocal.HapticPatternTest
+javac -encoding UTF-8 -d "$TEST_CLASSES" \
+ "$ROOT/watch-local/src/dev/ohealth/watchlocal/WristTurnDetector.java" \
+ "$ROOT/watch-local/src/dev/ohealth/watchlocal/WristGestureRules.java" \
+ "$ROOT/watch-local/tests/dev/ohealth/watchlocal/WristTurnDetectorTest.java"
+java -cp "$TEST_CLASSES" dev.ohealth.watchlocal.WristTurnDetectorTest

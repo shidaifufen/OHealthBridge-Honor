@@ -33,7 +33,8 @@ final class NavigationHapticBridge {
     if(System.currentTimeMillis()-newTime(payload)>15000)return;
     Bundle data=new Bundle();data.putString("query",payload);
     try{Bundle result=c.getContentResolver().call(Uri.parse("content://dev.ohealth.bridge.watch.events"),"haptic",null,data);
-     Xp.log("OHealthBridge.NavHaptic","event="+kind+" acknowledged="+(result!=null&&result.getBoolean("ok")));
+     Xp.log("OHealthBridge.NavHaptic","event="+kind+" acknowledged="+(result!=null&&result.getBoolean("ok"))
+             +" outcome="+(result==null?"no_result":result.getString("message",result.getString("error","unknown"))));
     }catch(Exception e){Xp.log("OHealthBridge.NavHaptic","event="+kind+" unavailable="+e.getClass().getSimpleName());}
    });
   }catch(Exception ignored){}

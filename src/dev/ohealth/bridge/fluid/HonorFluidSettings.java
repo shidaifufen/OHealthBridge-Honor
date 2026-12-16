@@ -83,13 +83,21 @@ final class HonorFluidSettings {
         Object strength = create(cl,"androidx.preference.Preference",themed);
         Xp.callMethod(strength,"setKey",KEY+"_navigation_strength");Xp.callMethod(strength,"setPersistent",false);
         Xp.callMethod(strength,"setTitle","导航震感");
-        Xp.callMethod(strength,"setSummary",("strong".equals(policy.navigationStrength())?"明显双振":"轻柔双振")+" · 需两端联动桥 0.6，遵循手表勿扰");
+        Xp.callMethod(strength,"setSummary",("strong".equals(policy.navigationStrength())?"明显双振":"轻柔双振")+" · 需两端联动桥 0.7，遵循手表勿扰");
         listener(strength,cl,"OnPreferenceClickListener","setOnPreferenceClickListener",args->{
             new android.app.AlertDialog.Builder(activity).setTitle("导航震感")
                 .setSingleChoiceItems(new String[]{"轻柔双振","明显双振"},"strong".equals(policy.navigationStrength())?1:0,(dialog,which)->{
-                    if(policy.setNavigationStrength(which==1?"strong":"gentle"))Xp.callMethod(strength,"setSummary",(which==1?"明显双振":"轻柔双振")+" · 需两端联动桥 0.6，遵循手表勿扰");
+                    if(policy.setNavigationStrength(which==1?"strong":"gentle"))Xp.callMethod(strength,"setSummary",(which==1?"明显双振":"轻柔双振")+" · 需两端联动桥 0.7，遵循手表勿扰");
                     else fail(activity);dialog.dismiss();
                 }).setNeutralButton("试振",(dialog,which)->NavigationHapticBridge.test(activity))
+                .setPositiveButton("打开手机联动桥", (dialog, which) -> {
+                    try {
+                        activity.startActivity(new android.content.Intent().setClassName(
+                                "dev.ohealth.watchlocal", "dev.ohealth.watchlocal.MainActivity"));
+                    } catch (android.content.ActivityNotFoundException e) {
+                        android.widget.Toast.makeText(activity, "请先安装手机联动桥", android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                })
                 .setNegativeButton("取消",null).show();return true;
         });
         // Create all children first, then attach the category to obtain its

@@ -41,7 +41,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam;
 public class HookEntry extends XposedModule {
 
     public static final String TARGET_PKG = "com.heytap.health";
-    public static final String MODULE_VERSION = "2.94.2-honor.21";
+    public static final String MODULE_VERSION = "2.94.2-honor.24";
     private static final String TAG = "OHealthBridge";
     private static boolean sNotified = false;
     private static boolean sInstalled = false;
@@ -70,8 +70,14 @@ public class HookEntry extends XposedModule {
             dev.ohealth.bridge.earbuds.HonorEarbudArtwork.install(this,param.getClassLoader());
         }
         if ("com.android.systemui".equals(param.getPackageName()) && "com.android.systemui".equals(sProcessName)) {
+            dev.ohealth.bridge.earbuds.EarbudsNotificationExpansion.install(param.getClassLoader());
             dev.ohealth.bridge.fluid.HonorCapsuleSource.install(param.getClassLoader());
             dev.ohealth.bridge.fluid.HonorTransitCapsule.install(param.getClassLoader());
+        }
+        if (dev.ohealth.bridge.music.MediaFocusResume.supports(param.getPackageName())
+                && (param.getPackageName().equals(sProcessName)
+                || sProcessName != null && sProcessName.startsWith(param.getPackageName() + ":"))) {
+            dev.ohealth.bridge.music.MediaFocusResume.installSource(param.getPackageName());
         }
         if (dev.ohealth.bridge.mijia.HonorMijiaBridge.YOYO.equals(param.getPackageName())
                 || dev.ohealth.bridge.mijia.HonorMijiaBridge.MIJIA.equals(param.getPackageName())) {
@@ -376,7 +382,11 @@ public class HookEntry extends XposedModule {
     private void onAppReady() {
         if (Targets.appContext() != null) dev.ohealth.bridge.sleep.SleepSnoreBridge.install(this, Targets.appContext().getClassLoader());
         // Local watch smart execution is handled by its native gesture settings; no phone SceneSense probe is needed.
-        if (isMainProcess()) dev.ohealth.bridge.mijia.WatchMijiaBridge.checkProvider(Targets.appContext());
+        if (isMainProcess()) {
+            dev.ohealth.bridge.mijia.WatchMijiaBridge.checkProvider(Targets.appContext());
+            if (Config.get().musicControl)
+                dev.ohealth.bridge.music.MediaFocusResume.installReceiver(Targets.appContext());
+        }
         if (isMainProcess() && Config.get().batteryReminder) {
             try {
                 dev.ohealth.bridge.battery.BatteryReminder.install(Targets.appContext());

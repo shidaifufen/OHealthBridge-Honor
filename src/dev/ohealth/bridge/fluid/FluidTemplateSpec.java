@@ -14,6 +14,7 @@ import java.util.List;
 final class FluidTemplateSpec {
     String notificationTitle = "";
     String notificationText = "";
+    boolean customNotificationText;
 
     /** 场景标识（仅用于日志诊断）。 */
     final String sceneName;
