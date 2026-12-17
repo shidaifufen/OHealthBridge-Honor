@@ -23,7 +23,7 @@ public final class HonorMijiaBridge {
     private static boolean installed;
     private static ClassLoader loader;
 
-    public static synchronized void install(String pkg, ClassLoader cl) {
+    public static synchronized void install(String pkg, ClassLoader cl, boolean healthVoice) {
         if (installed) return;
         loader = cl;
         try {
@@ -37,7 +37,8 @@ public final class HonorMijiaBridge {
                         if (original == null || !original.contains("com.heytap.speechassist"))
                             throw new IllegalStateException("Unsupported provider allowlist");
                         // 1.4.6 constructs a mutable LinkedHashSet; keep the final field and original entries.
-                        original.add("com.heytap.health"); original.add(YOYO); original.add("dev.ohealth.bridge"); original.add("com.hihonor.controlcenter");
+                        if (healthVoice) original.add("com.heytap.health");
+                        original.add(YOYO); original.add("dev.ohealth.bridge"); original.add("com.hihonor.controlcenter");
                         Xp.log(TAG, "provider allowlist extended for YOYO and local diagnostics");
                         } catch (Throwable e) { Xp.log(TAG, "provider adapter unavailable; original policy retained", e); }
                         return result;

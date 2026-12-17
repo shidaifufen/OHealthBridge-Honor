@@ -14,15 +14,35 @@ fi
 BUILD="$ROOT/build"
 VERSION="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$ROOT/AndroidManifest.xml")"
 OUTPUT="$ROOT/WatchLocalVoice-$VERSION.apk"
+EDITION="${OHEALTH_EDITION:-full}"
+if [ "$EDITION" != full ]; then
+    case "$EDITION" in gestures|voice|navigation|navigation-gestures|voice-gestures|voice-navigation) ;;
+        *) echo "Unknown watch edition: $EDITION" >&2; exit 1 ;;
+    esac
+    OUTPUT="$ROOT/WatchLocalVoice-$EDITION-$VERSION.apk"
+fi
 rm -rf "$BUILD/classes" "$BUILD/dex"
 mkdir -p "$BUILD/classes" "$BUILD/dex"
-find "$ROOT/src" -name '*.java' > "$BUILD/sources.txt"
+if [ "$EDITION" = gestures ]; then
+    find "$ROOT/src" \( -name 'Wrist*.java' -o -name 'Gesture*.java' -o -name McuPinch.java -o -name WatchPage.java \) > "$BUILD/sources.txt"
+else
+    find "$ROOT/src" -name '*.java' > "$BUILD/sources.txt"
+fi
 javac -encoding UTF-8 --release 8 -cp "$AJAR" -d "$BUILD/classes" @"$BUILD/sources.txt"
 (cd "$BUILD/classes" && find "$PWD" -name '*.class') > "$BUILD/classes.txt"
 java -cp "$R8" com.android.tools.r8.D8 --min-api 26 --lib "$AJAR" --output "$BUILD/dex" @"$BUILD/classes.txt"
-cp "$ROOT/AndroidManifest.xml" "$BUILD/AndroidManifest.xml"
+if [ "$EDITION" = full ]; then
+    cp "$ROOT/AndroidManifest.xml" "$BUILD/AndroidManifest.xml"
+    if [ "${LOCAL_PROVISIONING:-0}" = "1" ]; then
+        sed -i.bak 's/android:debuggable="false"/android:debuggable="true"/' "$BUILD/AndroidManifest.xml"
+    fi
+elif [ "${LOCAL_PROVISIONING:-0}" = "1" ]; then
+    python3 "$MODULE/tools/editions.py" watch "$EDITION" "$BUILD" --provisioning
+else
+    python3 "$MODULE/tools/editions.py" watch "$EDITION" "$BUILD"
+fi
 if [ "${LOCAL_PROVISIONING:-0}" = "1" ]; then
-    sed -i.bak 's/android:debuggable="false"/android:debuggable="true"/' "$BUILD/AndroidManifest.xml"
+    OUTPUT="${OUTPUT%.apk}-provisioning.apk"
 fi
 "$BT/aapt" package -f -M "$BUILD/AndroidManifest.xml" -S "$ROOT/res" -I "$AJAR" -F "$BUILD/base.apk"
 (cd "$BUILD/dex" && "$BT/aapt" add "$BUILD/base.apk" classes.dex)

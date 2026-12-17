@@ -116,6 +116,11 @@ public final class CameraSettings {
         return value == null || value;
     }
 
+    public static Boolean forwardingFlag(Context context, String key) {
+        Boolean selected = read(context, "edition_" + key);
+        return selected != null ? selected : read(context, key);
+    }
+
     /** 读取失败或字段缺失时返回 null，调用方可据此决定回退策略。 */
     public static Boolean read(Context context, String key) {
         RemoteProbe probe = probeRemote(key);

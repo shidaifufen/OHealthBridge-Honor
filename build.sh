@@ -19,7 +19,13 @@ BT="${ANDROID_BUILD_TOOLS:-$SDK/build-tools/$DEFAULT_BT}"
 API="${ANDROID_API:-35}"
 AJAR="$SDK/platforms/android-$API/android.jar"
 BUILD="$ROOT/build"
-OUT_APK="${OUT_APK:-$ROOT/OHealthBridge-honor.apk}"
+EDITION="${OHEALTH_EDITION:-full}"
+if [ "$EDITION" = full ]; then
+    OUT_APK="${OUT_APK:-$ROOT/OHealthBridge-honor.apk}"
+else
+    case "$EDITION" in forwarding|mijia|combined) ;; *) echo "Unknown phone edition: $EDITION" >&2; exit 1 ;; esac
+    OUT_APK="${OUT_APK:-$ROOT/OHealthBridge-$EDITION.apk}"
+fi
 KOTLIN_LIB="${KOTLIN_LIB:-$ROOT/../toolchain/kotlin}"
 if [ ! -f "$KOTLIN_LIB/kotlin-stdlib-1.9.23.jar" ]; then
     PROFILE_DIR="$(cygpath -u "${USERPROFILE:-$HOME}" 2>/dev/null || echo "${USERPROFILE:-$HOME}")"
@@ -105,8 +111,14 @@ echo "== 3. dex (module classes only, API stubs excluded) ="
 D8 --release --min-api 26 --lib "$AJAR" --classpath "$(to_win "$BUILD/apistub")" --output "$BUILD/dex" @"$(to_win "$BUILD/dex_inputs.txt")" "$(to_win "$STDLIB")" "$(to_win "$DEXKIT")" "$(to_win "$FLATBUFFERS")" "$SERVICE" "$SERVICE_INTERFACE" "$DADB" "$OKIO"
 
 echo "== 4. package resources/manifest =="
+MANIFEST="$ROOT/AndroidManifest.xml"
+cp "$ROOT/META-INF/xposed/"{java_init.list,module.prop,scope.list} "$BUILD/meta/META-INF/xposed/"
+if [ "$EDITION" != full ]; then
+    python3 "$ROOT/tools/editions.py" phone "$EDITION" "$BUILD/meta"
+    MANIFEST="$BUILD/meta/AndroidManifest.xml"
+fi
 "$AAPT" package -f \
-    -M "$ROOT/AndroidManifest.xml" \
+    -M "$MANIFEST" \
     -S "$ROOT/res" \
     -I "$AJAR" \
     -F "$BUILD/unsigned/base.apk"
@@ -115,8 +127,6 @@ echo "== 5. add classes.dex =="
 (cd "$BUILD/dex" && "$AAPT" add "$BUILD/unsigned/base.apk" classes.dex)
 
 echo "== 6. add META-INF/xposed files =="
-cp "$ROOT/META-INF/xposed/java_init.list" "$ROOT/META-INF/xposed/module.prop" "$ROOT/META-INF/xposed/scope.list" \
-   "$BUILD/meta/META-INF/xposed/"
 cp "$ROOT/META-INF/OHealthFluidUnlock-LICENSE.txt" "$ROOT/META-INF/DexKit-LICENSE.txt" "$ROOT/META-INF/FlatBuffers-LICENSE.txt" "$ROOT/META-INF/libxposed-service-LICENSE.txt" "$BUILD/meta/META-INF/"
 (cd "$BUILD/meta" && "$AAPT" add "$(to_win "$BUILD/unsigned/base.apk")" \
     META-INF/xposed/java_init.list META-INF/xposed/module.prop META-INF/xposed/scope.list META-INF/OHealthFluidUnlock-LICENSE.txt META-INF/DexKit-LICENSE.txt META-INF/FlatBuffers-LICENSE.txt META-INF/libxposed-service-LICENSE.txt)

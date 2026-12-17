@@ -7,9 +7,12 @@ import android.content.Intent;
 
 public final class BootReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
-        if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) AccessibilityGuard.ensure(context);
+        boolean watch = CompanionFeatures.isWatch(context);
+        if (watch && Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) AccessibilityGuard.ensure(context);
+        if (!CompanionFeatures.has(context, watch ? CompanionFeatures.NAVIGATION : CompanionFeatures.VOICE)) return;
         try {
             Pairing pairing = Pairing.load(context);
+            if (!(watch ? "watch" : "phone").equals(pairing.role)) return;
             if (BluetoothDevice.ACTION_ACL_CONNECTED.equals(intent.getAction())) {
                 BluetoothDevice peer = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
                 if (!"phone".equals(pairing.role) || peer == null

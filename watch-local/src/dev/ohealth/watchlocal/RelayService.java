@@ -12,10 +12,11 @@ public final class RelayService extends Service {
  private final ScheduledExecutorService timeouts=Executors.newSingleThreadScheduledExecutor();
  public IBinder onBind(Intent i){return null;}
  public int onStartCommand(Intent i,int flags,int id){
-  boolean watch=getPackageManager().hasSystemFeature("android.hardware.type.watch");
+  boolean watch=CompanionFeatures.isWatch(this);
+  if(!CompanionFeatures.has(this,watch?CompanionFeatures.NAVIGATION:CompanionFeatures.VOICE)){stopSelf();return START_NOT_STICKY;}
   NotificationManager nm=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);nm.createNotificationChannel(new NotificationChannel("watch_voice",watch?"手机导航联动":"手表米家语音",NotificationManager.IMPORTANCE_LOW));
   PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-  if(watch)WatchEndpointSync.start(this);
+  if(watch&&CompanionFeatures.has(this,CompanionFeatures.INSTALL_ENDPOINT))WatchEndpointSync.start(this);
   startForeground(7470,new Notification.Builder(this,"watch_voice").setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle(watch?"手机导航提醒已启用":"手表米家语音已启用").setContentText(watch?"接收已配对手机的导航节点与震感设置":"通过已配对手表接收米家直连指令").setContentIntent(open).setOngoing(true).build());
   if(!watchingState){registerReceiver(bluetoothState,new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED));watchingState=true;}
   active=true;startListener();return START_STICKY;
@@ -23,7 +24,9 @@ public final class RelayService extends Service {
  private synchronized void startListener(){BluetoothAdapter bt=BluetoothAdapter.getDefaultAdapter();if(active&&!running&&bt!=null&&bt.isEnabled()){running=true;new Thread(this::listen,"WatchVoiceServer").start();}}
  private void listen(){
   try{
-   Pairing pair=Pairing.load(this);if(pair.role.equals("watch"))WatchHaptics.start(this);if(!active)return;
+   Pairing pair=Pairing.load(this);
+   if(!(CompanionFeatures.isWatch(this)?"watch":"phone").equals(pair.role))return;
+   if(pair.role.equals("watch"))WatchHaptics.start(this);if(!active)return;
    BluetoothAdapter bt=BluetoothAdapter.getDefaultAdapter();if(bt==null||!bt.isEnabled())throw new IOException("bluetooth disabled");
    boolean isPhone=pair.role.equals("phone");
    server=bt.listenUsingRfcommWithServiceRecord(isPhone?"OHealth Phone Voice":"OHealth Watch Haptics",
@@ -41,6 +44,7 @@ public final class RelayService extends Service {
    RelayTrace.mark(this,"phone","hello-sent");
    phase="request";JSONObject request=Wire.read(in,pair.key,"request");if(request.getInt("version")!=1||!nonce.equals(request.getString("nonce")))throw new SecurityException("nonce mismatch");
    String id=request.getString("id"),query=request.getString("query"),mode=request.getString("mode");
+   if(mode.equals("endpoint")&&!CompanionFeatures.has(this,CompanionFeatures.INSTALL_ENDPOINT))throw new SecurityException("endpoint disabled");
    if(!id.matches("[a-zA-Z0-9-]{16,64}")||query.length()>(pair.role.equals("watch")?1024:256)
      ||(pair.role.equals("watch")?!mode.equals("haptic"):!(mode.equals("match")||mode.equals("execute")||mode.equals("probe")||mode.equals("endpoint"))))throw new SecurityException("invalid request");
    Bundle extras=new Bundle();extras.putString("id",id);extras.putString("query",query);extras.putString("mode",mode);

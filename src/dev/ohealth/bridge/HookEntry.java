@@ -41,7 +41,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam;
 public class HookEntry extends XposedModule {
 
     public static final String TARGET_PKG = "com.heytap.health";
-    public static final String MODULE_VERSION = "2.94.2-honor.40";
+    public static final String MODULE_VERSION = "2.94.2-honor.41";
     private static final String TAG = "OHealthBridge";
     private static boolean sNotified = false;
     private static boolean sInstalled = false;
@@ -50,6 +50,10 @@ public class HookEntry extends XposedModule {
     private static volatile boolean sDndInstalled = false;
     private static boolean sCameraInstalled = false;
     private static boolean sCameraScheduled = false;
+
+    protected boolean full() { return true; }
+    protected boolean forwarding() { return true; }
+    protected boolean mijia() { return true; }
 
     @Override
     public void onModuleLoaded(ModuleLoadedParam param) {
@@ -65,36 +69,47 @@ public class HookEntry extends XposedModule {
     public void onPackageReady(PackageReadyParam param) {
         if (dev.ohealth.bridge.mijia.HonorDeviceCenter.PACKAGE.equals(param.getPackageName())
                 && param.getPackageName().equals(sProcessName)) {
-            dev.ohealth.bridge.mijia.HonorDeviceCenter.install(param.getClassLoader());
-            dev.ohealth.bridge.watchcard.HonorWatchCard.install(param.getClassLoader(), this);
-            dev.ohealth.bridge.earbuds.HonorEarbudArtwork.install(this,param.getClassLoader());
+            if (mijia()) dev.ohealth.bridge.mijia.HonorDeviceCenter.install(param.getClassLoader());
+            if (forwarding() || mijia()) {
+                dev.ohealth.bridge.watchcard.HonorWatchCard.install(
+                        param.getClassLoader(), this, forwarding(), mijia(), !full());
+            }
+            if (full()) dev.ohealth.bridge.earbuds.HonorEarbudArtwork.install(this, param.getClassLoader());
         }
         if ("com.android.systemui".equals(param.getPackageName()) && "com.android.systemui".equals(sProcessName)) {
-            dev.ohealth.bridge.earbuds.EarbudsNotificationExpansion.install(param.getClassLoader());
-            dev.ohealth.bridge.fluid.HonorCapsuleSource.install(param.getClassLoader());
-            dev.ohealth.bridge.fluid.HonorTransitCapsule.install(param.getClassLoader());
+            if (full()) dev.ohealth.bridge.earbuds.EarbudsNotificationExpansion.install(param.getClassLoader());
+            if (forwarding()) {
+                dev.ohealth.bridge.fluid.HonorCapsuleSource.install(param.getClassLoader(), full());
+                dev.ohealth.bridge.fluid.HonorTransitCapsule.install(param.getClassLoader());
+            }
         }
-        if (dev.ohealth.bridge.music.MediaFocusResume.supports(param.getPackageName())
+        if (full() && dev.ohealth.bridge.music.MediaFocusResume.supports(param.getPackageName())
                 && (param.getPackageName().equals(sProcessName)
                 || sProcessName != null && sProcessName.startsWith(param.getPackageName() + ":"))) {
             dev.ohealth.bridge.music.MediaFocusResume.installSource(param.getPackageName());
         }
-        if (dev.ohealth.bridge.mijia.HonorMijiaBridge.YOYO.equals(param.getPackageName())
-                || dev.ohealth.bridge.mijia.HonorMijiaBridge.MIJIA.equals(param.getPackageName())) {
-            dev.ohealth.bridge.mijia.HonorMijiaBridge.install(param.getPackageName(), param.getClassLoader());
+        if (mijia() && (dev.ohealth.bridge.mijia.HonorMijiaBridge.YOYO.equals(param.getPackageName())
+                || dev.ohealth.bridge.mijia.HonorMijiaBridge.MIJIA.equals(param.getPackageName()))) {
+            dev.ohealth.bridge.mijia.HonorMijiaBridge.install(param.getPackageName(), param.getClassLoader(), full());
         }
-        if (TARGET_PKG.equals(param.getPackageName())) dev.ohealth.bridge.mijia.WatchMijiaBridge.install(param.getClassLoader());
-        if (dev.ohealth.bridge.fluid.TrackrSource.PACKAGE.equals(param.getPackageName())) {
+        if (full() && TARGET_PKG.equals(param.getPackageName()))
+            dev.ohealth.bridge.mijia.WatchMijiaBridge.install(param.getClassLoader());
+        if (full() && dev.ohealth.bridge.fluid.TrackrSource.PACKAGE.equals(param.getPackageName())) {
             dev.ohealth.bridge.fluid.TrackrSource.install(this, param.getClassLoader());
             dev.ohealth.bridge.commute.MetroBridge.install(this, param.getClassLoader());
         }
-        if (dev.ohealth.bridge.earbuds.HonorEarbudsSource.PACKAGE.equals(param.getPackageName()))
-            dev.ohealth.bridge.earbuds.HonorEarbudsSource.install(this, param.getClassLoader());
-        if ("com.tencent.mm".equals(param.getPackageName())) dev.ohealth.bridge.scan.WeChatScanHook.install(this, param.getClassLoader());
-        if ("com.hihonor.hnmagicportal".equals(param.getPackageName())) dev.ohealth.bridge.scan.HonorPortalScan.install(this, param.getClassLoader());
-        if (dev.ohealth.bridge.scan.HonorShareScan.PACKAGE.equals(param.getPackageName())) dev.ohealth.bridge.scan.HonorShareScan.install(this,param.getClassLoader());
-        installCamera(param.getPackageName(), param.getClassLoader(), param.getApplicationInfo());
-        installAll(param.getPackageName(), param.getClassLoader(), param.getApplicationInfo(), "ready");
+        if (full()) {
+            if (dev.ohealth.bridge.earbuds.HonorEarbudsSource.PACKAGE.equals(param.getPackageName()))
+                dev.ohealth.bridge.earbuds.HonorEarbudsSource.install(this, param.getClassLoader());
+            if ("com.tencent.mm".equals(param.getPackageName()))
+                dev.ohealth.bridge.scan.WeChatScanHook.install(this, param.getClassLoader());
+            if ("com.hihonor.hnmagicportal".equals(param.getPackageName()))
+                dev.ohealth.bridge.scan.HonorPortalScan.install(this, param.getClassLoader());
+            if (dev.ohealth.bridge.scan.HonorShareScan.PACKAGE.equals(param.getPackageName()))
+                dev.ohealth.bridge.scan.HonorShareScan.install(this, param.getClassLoader());
+            installCamera(param.getPackageName(), param.getClassLoader(), param.getApplicationInfo());
+        }
+        if (forwarding()) installAll(param.getPackageName(), param.getClassLoader(), param.getApplicationInfo(), "ready");
     }
 
     private void installCamera(String pkg, ClassLoader cl, android.content.pm.ApplicationInfo appInfo) {
@@ -140,7 +155,7 @@ public class HookEntry extends XposedModule {
     /** 兼容两种生命周期: 部分框架只回调 onPackageLoaded */
     @Override
     public void onPackageLoaded(io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam param) {
-        installAll(param.getPackageName(), param.getDefaultClassLoader(), param.getApplicationInfo(), "loaded");
+        if (forwarding()) installAll(param.getPackageName(), param.getDefaultClassLoader(), param.getApplicationInfo(), "loaded");
     }
 
     private void installAll(String pkg, ClassLoader cl, android.content.pm.ApplicationInfo appInfo, String phase) {
@@ -173,7 +188,7 @@ public class HookEntry extends XposedModule {
                 });
                 return;
             }
-            if (AudioBridgeConstants.PKG_XIAOMI_INCALLUI.equals(pkg)) {
+            if (full() && AudioBridgeConstants.PKG_XIAOMI_INCALLUI.equals(pkg)) {
                 synchronized (HookEntry.class) {
                     if (sInstalled || !"ready".equals(phase)) {
                         return;
@@ -184,7 +199,7 @@ public class HookEntry extends XposedModule {
                 installAudioWhenEnabled(cl);
                 return;
             }
-            if ("com.milink.service".equals(pkg)) {
+            if (full() && "com.milink.service".equals(pkg)) {
                 synchronized (HookEntry.class) {
                     if (sInstalled || !"ready".equals(phase)) {
                         return;
@@ -200,7 +215,15 @@ public class HookEntry extends XposedModule {
             }
             Xp.setAppClassLoader(cl);
             Config.reload();
-        Diag.record("module_version", MODULE_VERSION);
+            if (!full()) {
+                synchronized (HookEntry.class) {
+                    if (sInstalled) return;
+                    sInstalled = true;
+                }
+                if ("HONOR".equalsIgnoreCase(Build.MANUFACTURER)) installForwarding(cl, appInfo);
+                return;
+            }
+            Diag.record("module_version", MODULE_VERSION);
             Diag.record("target_gen", Targets.isNewGen() ? "NEW(6.10+)" : "OLD(6.7-6.9)");
             Diag.record("package_loaded", pkg + " phase=" + phase
                     + " @" + System.currentTimeMillis());
@@ -261,12 +284,31 @@ public class HookEntry extends XposedModule {
         }
     }
 
+    private void installForwarding(ClassLoader cl, android.content.pm.ApplicationInfo appInfo) {
+        Boolean watchCard = dev.ohealth.bridge.ui.CameraSettings.forwardingFlag(null, "watch_card_enabled");
+        Boolean fluidSync = dev.ohealth.bridge.ui.CameraSettings.forwardingFlag(null, "fluid_enabled");
+        boolean fluid = fluidSync == null ? Config.get().enabled && Config.get().fluidSync : fluidSync;
+        if (watchCard == null ? Config.get().enabled && Config.get().watchCard : watchCard) {
+            HeytapBattery.install(this, cl, appInfo, sProcessName);
+            FindWatchDispatcher.install(this, cl, appInfo, sProcessName);
+        }
+        if (fluid) FluidGates.install(cl, this, isMainProcess());
+        if ((TARGET_PKG + ":transport").equals(sProcessName)) {
+            AmapFluidBridge.install(cl, this, fluid);
+        }
+        Xp.log(TAG, "Honor forwarding hooks installed");
+    }
+
     private void installMapWhenEnabled(Runnable install) {
         Xp.hookMethod(Application.class, "attachBaseContext", new Class<?>[]{Context.class},
                 new Xp.MethodHook() {
                     @Override protected Object after(XposedInterface.Chain chain, Object result) {
                         Context context = (Context) chain.getArg(0);
-                        if (context != null && dev.ohealth.bridge.ui.CameraSettings.isFluidEnabled(HookEntry.this, context)) {
+                        if (context == null) return result;
+                        boolean enabled = full()
+                                ? dev.ohealth.bridge.ui.CameraSettings.isFluidEnabled(HookEntry.this, context)
+                                : !Boolean.FALSE.equals(dev.ohealth.bridge.ui.CameraSettings.forwardingFlag(context, "fluid_enabled"));
+                        if (enabled) {
                             install.run();
                         }
                         return result;

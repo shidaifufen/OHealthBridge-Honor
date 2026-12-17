@@ -26,12 +26,18 @@ public final class HonorWatchCard {
     private static WatchState.BatterySnapshot snapshot;
     private static volatile Activity foreground;
     private static boolean installed, enabled = true;
+    private static boolean mijiaBubbles;
+    private static boolean forwardingEdition;
     private static boolean presented;
     private static String currentId = "";
     private static java.lang.ref.WeakReference<HonorWatchServicePanel> openPanel=new java.lang.ref.WeakReference<>(null);
 
-    public static synchronized void install(ClassLoader cl, XposedInterface xp) {
+    public static synchronized void install(ClassLoader cl, XposedInterface xp, boolean watch,
+                                            boolean mijia, boolean forwardingOnlySettings) {
         if (installed || !"HONOR".equalsIgnoreCase(Build.MANUFACTURER)) return;
+        enabled = watch;
+        mijiaBubbles = mijia;
+        forwardingEdition = forwardingOnlySettings;
         try {
             loader = cl;
             Class<?> manager = Class.forName("com.hihonor.controlviewnew.manager.DeviceBallManager", false, cl);
@@ -40,7 +46,7 @@ public final class HonorWatchCard {
             info.getConstructor();
             info.getDeclaredField("hnDeviceType");
             Class.forName("com.hihonor.controlviewnew.info.BatteryData", false, cl).getDeclaredConstructor();
-            Class.forName("com.hihonor.controlcenter_aar.bean.HnDeviceProductType", false, cl).getField("Third_Watch");
+            if (watch) Class.forName("com.hihonor.controlcenter_aar.bean.HnDeviceProductType", false, cl).getField("Third_Watch");
             for (String name : new String[]{"getShowRemoteDeviceInfoList"}) {
                 Method method = manager.getDeclaredMethod(name);
                 xp.hook(method).intercept(chain -> append(chain.proceed()));
@@ -89,6 +95,10 @@ public final class HonorWatchCard {
                 Object adapter=chain.proceed();HonorDeviceCenter.bindAdapter(chain.getArg(0),adapter);return adapter;
             });
             dev.ohealth.bridge.mijia.HonorBubbleLayout.install(cl,xp);
+            if (!watch) {
+                installed = true;
+                return;
+            }
             HandlerThread thread = new HandlerThread("OHealth-HonorWatchCard"); thread.start(); io = new Handler(thread.getLooper());
             Class<?> home = Class.forName("com.hihonor.controlviewnew.NewControlHomeActivity", false, cl);
             xp.hook(home.getDeclaredMethod("onResume")).intercept(chain -> {
@@ -109,7 +119,9 @@ public final class HonorWatchCard {
         @Override public void run() {
             Activity activity = foreground;
             if (activity == null || activity.isDestroyed()) return;
-            boolean allowed = CameraSettings.isWatchCardEnabled(activity);
+            boolean allowed = forwardingEdition
+                    ? !Boolean.FALSE.equals(CameraSettings.forwardingFlag(activity, "watch_card_enabled"))
+                    : CameraSettings.isWatchCardEnabled(activity);
             WatchState.invalidateCache();
             WatchState.BatterySnapshot value = allowed ? WatchState.readBatterySnapshot(activity) : null;
             String model = value == null ? "" : value.model;
@@ -132,7 +144,7 @@ public final class HonorWatchCard {
         List<Object> list = new ArrayList<>();
         for(Object item:(List<?>)result){String key=String.valueOf(Xp.callMethod(item,"getId"));if(!key.startsWith(PREFIX)&&!key.startsWith(HonorDeviceCenter.BUBBLE_PREFIX))list.add(item);}
         if (visible() && !contains(list)) list.add(0, device);
-        return HonorDeviceCenter.appendBubbles(list);
+        return mijiaBubbles ? HonorDeviceCenter.appendBubbles(list) : list;
     }
     private static boolean contains(Collection<?> list) {
         if (snapshot == null) return false;

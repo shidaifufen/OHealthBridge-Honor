@@ -17,13 +17,15 @@ public final class HonorCapsuleSource {
     static final String REQUEST = "dev.ohealth.bridge.action.HONOR_CAPSULE_REPLAY";
     private static final String TAG = "OHealthBridge.HonorCapsule";
     private static boolean installed;
+    private static boolean earbuds;
     private static Object capsuleManager;
     private static final Map<String, Bundle> latest = new LinkedHashMap<>();
     private static Context context;
     private static final Map<String, String> contentSignatures = new HashMap<>();
 
-    public static synchronized void install(ClassLoader cl) {
+    public static synchronized void install(ClassLoader cl, boolean includeEarbuds) {
         if (installed || Build.VERSION.SDK_INT < 34) return;
+        earbuds = includeEarbuds;
         try {
             Class<?> manager = Class.forName("com.hihonor.systemui.dynamicserver.manager.CapsuleManager", false, cl);
             for (java.lang.reflect.Constructor<?> constructor : manager.getDeclaredConstructors()) {
@@ -62,7 +64,7 @@ public final class HonorCapsuleSource {
     private static synchronized void ensureContext(Context ctx) {
         if (context != null) return;
         context = ctx.getApplicationContext();
-        dev.ohealth.bridge.earbuds.HonorEarbudsBootstrap.install(context);
+        if (earbuds) dev.ohealth.bridge.earbuds.HonorEarbudsBootstrap.install(context);
         context.registerReceiver(new BroadcastReceiver() {
             @Override public void onReceive(Context ctx, Intent intent) {
                 if (!REQUEST.equals(intent.getAction()) || !trusted(this, ctx, HEALTH)) return;

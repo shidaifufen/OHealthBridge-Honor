@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.ohealth.watchlocal" android:versionCode="47" android:versionName="0.47">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.ohealth.watchlocal" android:versionCode="48" android:versionName="0.48">
 <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28"/>
 <uses-permission android:name="android.permission.BLUETOOTH"/><uses-permission android:name="android.permission.BLUETOOTH_ADMIN"/>
 <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/><uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
@@ -18,6 +18,7 @@
 <provider android:name=".WatchRelayProvider" android:authorities="dev.ohealth.watchlocal.relay" android:exported="true" android:permission="dev.ohealth.bridge.permission.WATCH_VOICE"/>
 <receiver android:name=".BootReceiver" android:exported="false"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/><action android:name="android.bluetooth.device.action.ACL_CONNECTED"/></intent-filter></receiver>
 <activity android:name=".ResultActivity" android:exported="false" android:launchMode="singleTop"/>
+<activity android:name=".PairingActivity" android:exported="false"/>
 <activity android:name=".WristGestureActivity" android:exported="false"/>
 <activity android:name=".WristBindingPickerActivity" android:exported="false"/>
 <activity android:name=".WristGestureDetailActivity" android:exported="false"/>

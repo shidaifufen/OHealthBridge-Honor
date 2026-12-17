@@ -133,4 +133,17 @@ public final class RemoteSettings {
     public static boolean writeCameraFlags(boolean enabled, boolean fluidEnabled) {
         return writeFlags(enabled, fluidEnabled, true);
     }
+
+    static boolean writeForwardingFlags(boolean fluid, boolean watchCard) {
+        try {
+            XposedService service = awaitService();
+            if (service == null || (service.getFrameworkProperties() & XposedService.PROP_CAP_REMOTE) == 0)
+                return false;
+            SharedPreferences prefs = service.getRemotePreferences(GROUP);
+            return prefs != null && prefs.edit().putBoolean("edition_fluid_enabled", fluid)
+                    .putBoolean("edition_watch_card_enabled", watchCard).commit();
+        } catch (RuntimeException error) {
+            return false;
+        }
+    }
 }

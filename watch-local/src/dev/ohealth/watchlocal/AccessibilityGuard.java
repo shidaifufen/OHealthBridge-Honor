@@ -29,7 +29,8 @@ final class AccessibilityGuard {
         try {
             String current = Settings.Secure.getString(
                     ctx.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-            String updated = merge(current);
+            String updated = merge(current, CompanionFeatures.has(ctx, CompanionFeatures.VOICE),
+                    CompanionFeatures.has(ctx, CompanionFeatures.GESTURES));
             if (!updated.equals(current)) {
                 Settings.Secure.putString(ctx.getContentResolver(),
                         Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated);
@@ -44,20 +45,19 @@ final class AccessibilityGuard {
         }
     }
 
-    /** Merge our two services into the existing list without duplicates. */
-    static String merge(String current) {
-        if (current == null || current.isEmpty()) {
-            return LOCAL_VOICE + ":" + WRIST_GESTURE;
-        }
-        StringBuilder sb = new StringBuilder(current);
+    /** Merge the installed services into the existing list without duplicates. */
+    static String merge(String current, boolean voice, boolean gestures) {
+        StringBuilder sb = new StringBuilder(current == null ? "" : current);
         java.util.Set<ComponentName> enabled = new java.util.HashSet<>();
-        for (String entry : current.split(":")) {
+        for (String entry : sb.toString().split(":")) {
             ComponentName component = ComponentName.unflattenFromString(entry);
             if (component != null) enabled.add(component);
         }
-        for (String svc : new String[]{LOCAL_VOICE, WRIST_GESTURE}) {
+        for (String svc : new String[]{voice ? LOCAL_VOICE : "", gestures ? WRIST_GESTURE : ""}) {
+            if (svc.isEmpty()) continue;
             if (!enabled.contains(ComponentName.unflattenFromString(svc))) {
-                sb.append(':').append(svc);
+                if (sb.length() > 0) sb.append(':');
+                sb.append(svc);
             }
         }
         return sb.toString();

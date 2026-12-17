@@ -38,3 +38,4 @@ javac -encoding UTF-8 -d "$TEST_CLASSES" \
 for name in WristTurnDetectorTest WristGestureDetectorTest WristGestureProfileTest; do
  java -cp "$TEST_CLASSES" "dev.ohealth.watchlocal.$name"
 done
+python3 "$ROOT/tests/check_editions.py"

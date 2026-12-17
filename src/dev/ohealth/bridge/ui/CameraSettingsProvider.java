@@ -23,6 +23,10 @@ public final class CameraSettingsProvider extends ContentProvider {
                 .getBoolean("audio_prefer_phone_enabled", true));
         result.putBoolean("watch_card_enabled", getContext().getSharedPreferences(CameraSettings.PREFS, 0)
                 .getBoolean("watch_card_enabled", true));
+        android.content.SharedPreferences prefs = getContext().getSharedPreferences(CameraSettings.PREFS, 0);
+        for (String key : new String[]{"edition_fluid_enabled", "edition_watch_card_enabled"}) {
+            if (prefs.contains(key)) result.putBoolean(key, prefs.getBoolean(key, true));
+        }
         return result;
     }
 
