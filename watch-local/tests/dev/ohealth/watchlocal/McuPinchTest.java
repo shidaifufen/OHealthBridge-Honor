@@ -14,6 +14,7 @@ public final class McuPinchTest {
         same(0, McuPinch.result(new byte[]{0x0a, 0x01, 0x01}), "length-delimited field is rejected");
         same(0, McuPinch.result(new byte[]{0x08, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff}),
                 "overlong varint rejected");
+        same(0, McuPinch.result(new byte[]{0x08, (byte)0x81}), "truncated pinch event does not dispatch");
         System.out.println("McuPinch: " + checks + " checks passed");
     }
 

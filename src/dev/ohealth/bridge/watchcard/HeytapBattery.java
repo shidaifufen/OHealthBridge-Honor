@@ -2,6 +2,11 @@
 package dev.ohealth.bridge.watchcard;
 
 import android.content.pm.ApplicationInfo;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Log;
@@ -63,7 +68,7 @@ public final class HeytapBattery {
         ht.setDaemon(true);
         ht.start();
         final Handler handler = new Handler(ht.getLooper());
-        handler.postDelayed(new Runnable() {
+        final Runnable heartbeat = new Runnable() {
             private boolean wasConnected = false;
 
             @Override
@@ -124,7 +129,28 @@ public final class HeytapBattery {
                 // module provider is not woken out of Honor's freezer every 15 s.
                 handler.postDelayed(this, FindWatchDispatcher.interactive() ? HEARTBEAT_MS : 120000L);
             }
-        }, 5000L);
+        };
+        Context context = WatchState.context();
+        if (context != null) {
+            BroadcastReceiver wake = new BroadcastReceiver() {
+                @Override public void onReceive(Context ignored, Intent intent) {
+                    handler.removeCallbacks(heartbeat);
+                    handler.post(heartbeat);
+                }
+            };
+            IntentFilter events = new IntentFilter(Intent.ACTION_SCREEN_ON);
+            events.addAction(Intent.ACTION_USER_PRESENT);
+            try {
+                if (Build.VERSION.SDK_INT >= 33)
+                    context.registerReceiver(wake, events, null, handler, Context.RECEIVER_NOT_EXPORTED);
+                else
+                    context.registerReceiver(wake, events, null, handler);
+            } catch (RuntimeException error) {
+                Xp.log(TAG, "watch status wake refresh registration failed", error);
+            }
+        }
+        handler.removeCallbacks(heartbeat);
+        handler.postDelayed(heartbeat, 5000L);
     }
 
     private static boolean hookMessageReceived(final XposedModule module, final ClassLoader cl,

@@ -53,6 +53,21 @@ public final class MediaFocusResume {
     private String foreground = "";
     private MediaSession.Token interrupted;
     private int generation;
+    private MediaController observedMusic;
+    private boolean observedPlaying;
+    private long lastPauseAt;
+    private final MediaController.Callback musicCallback = new MediaController.Callback() {
+        @Override public void onPlaybackStateChanged(PlaybackState state) {
+            updateObservedState(state);
+        }
+
+        @Override public void onSessionDestroyed() {
+            observedMusic = null;
+            observedPlaying = false;
+            lastPauseAt = 0;
+            observeMusic(controllers());
+        }
+    };
 
     private MediaFocusResume(Context context) {
         this.context = context;
@@ -111,6 +126,12 @@ public final class MediaFocusResume {
             }
         }, new IntentFilter(ACTIVITY), Context.RECEIVER_EXPORTED);
         receiverInstalled = true;
+        try {
+            resume.sessions.addOnActiveSessionsChangedListener(resume::observeMusic, LISTENER, resume.main);
+            resume.main.post(() -> resume.observeMusic(resume.controllers()));
+        } catch (RuntimeException e) {
+            Xp.log(TAG, "video focus session observation unavailable " + e.getClass().getSimpleName());
+        }
         Xp.log(TAG, "video focus receiver ready");
     }
 
@@ -126,6 +147,40 @@ public final class MediaFocusResume {
         return Config.get().enabled && Config.get().musicControl;
     }
 
+    private static boolean isMusic(MediaController controller) {
+        if (supports(controller.getPackageName())) return false;
+        MediaMetadata metadata = controller.getMetadata();
+        return metadata != null && (metadata.getText(MediaMetadata.METADATA_KEY_ARTIST) != null
+                || metadata.getText(MediaMetadata.METADATA_KEY_ALBUM) != null);
+    }
+
+    private void observeMusic(List<MediaController> list) {
+        for (MediaController controller : list) {
+            if (!isMusic(controller) || !playing(controller.getPlaybackState())) continue;
+            if (observedMusic != null && observedMusic.getSessionToken().equals(controller.getSessionToken())) {
+                return;
+            }
+            if (observedMusic != null) observedMusic.unregisterCallback(musicCallback);
+            observedMusic = controller;
+            observedPlaying = true;
+            lastPauseAt = 0;
+            controller.registerCallback(musicCallback, main);
+            return;
+        }
+    }
+
+    private void updateObservedState(PlaybackState state) {
+        boolean nowPlaying = playing(state);
+        if (observedPlaying && !nowPlaying) {
+            long now = SystemClock.elapsedRealtime();
+            long changed = state == null ? 0 : state.getLastPositionUpdateTime();
+            lastPauseAt = state != null && state.getState() == PlaybackState.STATE_PAUSED
+                    && changed > 0 && changed <= now ? changed : 0;
+        }
+        if (nowPlaying) lastPauseAt = 0;
+        observedPlaying = nowPlaying;
+    }
+
     private void foregroundChanged(String pkg, boolean entered) {
         if (!enabled()) {
             interrupted = null;
@@ -137,21 +192,32 @@ public final class MediaFocusResume {
             if (foreground.equals(pkg)) return;
             foreground = pkg;
             generation++;
-            for (MediaController controller : controllers()) {
-                PlaybackState playback = controller.getPlaybackState();
-                MediaMetadata metadata = controller.getMetadata();
-                if (playback != null && playback.getState() == PlaybackState.STATE_PLAYING
-                        && !supports(controller.getPackageName()) && metadata != null
-                        && (metadata.getText(MediaMetadata.METADATA_KEY_ARTIST) != null
-                        || metadata.getText(MediaMetadata.METADATA_KEY_ALBUM) != null)) {
+            interrupted = null;
+            List<MediaController> active = controllers();
+            observeMusic(active);
+            for (MediaController controller : active) {
+                if (isMusic(controller) && playing(controller.getPlaybackState())) {
                     interrupted = controller.getSessionToken();
                     break;
                 }
             }
+            // A cold start can steal focus before the lifecycle broadcast reaches Health.
+            if (interrupted == null && observedMusic != null) {
+                MediaSession.Token token = observedMusic.getSessionToken();
+                MediaController paused = pausedMusic(active, token);
+                if (paused != null) {
+                    updateObservedState(paused.getPlaybackState());
+                    if (lastPauseAt > 0 && SystemClock.elapsedRealtime() - lastPauseAt <= 750) {
+                        interrupted = token;
+                    }
+                }
+            }
+            Xp.log(TAG, "video foreground pkg=" + pkg + " captured=" + (interrupted != null));
             return;
         }
         if (!foreground.equals(pkg)) return;
         foreground = "";
+        Xp.log(TAG, "video background pkg=" + pkg + " captured=" + (interrupted != null));
         if (interrupted == null) return;
         MediaSession.Token previous = interrupted;
         int currentGeneration = ++generation;
@@ -163,32 +229,6 @@ public final class MediaFocusResume {
         if (audio.getMode() != AudioManager.MODE_NORMAL) return false;
         if (!context.getSystemService(PowerManager.class).isInteractive()) return false;
         if (context.getSystemService(KeyguardManager.class).isDeviceLocked()) return false;
-        // Do not restore when the video app is still alive in picture-in-picture mode.
-        // Check via reflection so the module compiles against API 35.
-        android.app.ActivityManager am = context.getSystemService(android.app.ActivityManager.class);
-        if (am != null) {
-            try {
-                java.lang.reflect.Field pipField = null;
-                try {
-                    pipField = android.app.ActivityManager.RunningTaskInfo.class.getField("pictureInPictureParams");
-                } catch (NoSuchFieldException ignored) {}
-                for (android.app.ActivityManager.RunningTaskInfo task : am.getRunningTasks(8)) {
-                    if (!task.isRunning || task.topActivity == null) continue;
-                    if (!MediaFocusResume.supports(task.topActivity.getPackageName())) continue;
-                    if (pipField != null) {
-                        try {
-                            Object params = pipField.get(task);
-                            if (params != null) {
-                                boolean autoEnter = (Boolean) params.getClass()
-                                        .getMethod("isAutoEnterEnabled").invoke(params);
-                                if (autoEnter) return false;
-                            }
-                        } catch (IllegalAccessException | NoSuchMethodException
-                                | java.lang.reflect.InvocationTargetException ignored) {}
-                    }
-                }
-            } catch (RuntimeException ignored) {}
-        }
         return true;
     }
 
@@ -258,8 +298,10 @@ public final class MediaFocusResume {
         };
 
         void attach(Application application) {
+            if (app != null) return;
             app = application;
             app.registerActivityLifecycleCallbacks(this);
+            Xp.log(TAG, "video focus source ready pkg=" + app.getPackageName());
             app.registerReceiver(new BroadcastReceiver() {
                 @Override public void onReceive(Context context, Intent intent) {
                     if (RELEASE.equals(intent.getAction()) && fresh(intent) && !foreground && visible.isEmpty()
@@ -315,15 +357,28 @@ public final class MediaFocusResume {
             send(app, new Intent(ACTIVITY).setPackage(HookEntry.TARGET_PKG).putExtra("foreground", isForeground));
         }
 
-        @Override public void onActivityPreStarted(Activity activity) {
+        private void enter(Activity activity) {
             visible.add(activity);
             main.removeCallbacks(leave);
             if (!foreground) { foreground = true; publish(true); }
         }
 
+        @Override public void onActivityPreCreated(Activity activity, Bundle state) {
+            enter(activity);
+        }
+
+        @Override public void onActivityPreStarted(Activity activity) {
+            enter(activity);
+        }
+
         @Override public void onActivityStopped(Activity activity) {
-            visible.remove(activity);
-            if (visible.isEmpty()) main.postDelayed(leave, activity.isChangingConfigurations() ? 800 : 350);
+            if (!activity.isInPictureInPictureMode()) remove(activity);
+        }
+
+        private void remove(Activity activity) {
+            if (visible.remove(activity) && visible.isEmpty()) {
+                main.postDelayed(leave, activity.isChangingConfigurations() ? 800 : 350);
+            }
         }
 
         @Override public void onActivityCreated(Activity a, Bundle state) {}
@@ -331,6 +386,6 @@ public final class MediaFocusResume {
         @Override public void onActivityResumed(Activity a) {}
         @Override public void onActivityPaused(Activity a) {}
         @Override public void onActivitySaveInstanceState(Activity a, Bundle state) {}
-        @Override public void onActivityDestroyed(Activity a) {}
+        @Override public void onActivityDestroyed(Activity a) { remove(a); }
     }
 }

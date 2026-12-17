@@ -43,6 +43,13 @@ public final class TransitWatchTextTest {
         TransitWatchText last=TransitWatchText.build("final_walk","即将到达目的地","目的地","9号线","","D口 · 步行 50 米","",50);
         check(last.action.equals("即将到达"),"arrival action takes precedence over remaining walk distance");
         check(last.target.equals("目的地 · D口出站"),"final walk uses exit wording");
+        TransitWatchText vehicles = TransitWatchText.build("wait","候车 · 7号线","文化站","7号线","",
+                "A口进站 · 开往西丽湖方向","预计 2 分钟到站 · 下一班 7 分钟到站 · 全程剩 38 分钟",10);
+        check(vehicles.action.equals("2分钟到站") && vehicles.extra.equals("下一班 7 分钟到站 · 全程剩 38 分钟"),
+                "lead vehicle never repeats in the expanded timing row");
+        check(TransitWatchText.waitingAction("今日停运","").equals("已停运"),"suspended service visible in compact and expanded views");
+        check(TransitWatchText.waitingAction("候车","全程剩 38 分钟").equals("候车中"),"overall trip estimate is not an arrival");
+        check(TransitWatchText.waitingAction("候车","下一班 7 分钟到站").equals("候车中"),"secondary vehicle is not the lead vehicle");
         System.out.println("TransitWatchText: "+checks+" checks passed");
     }
 }

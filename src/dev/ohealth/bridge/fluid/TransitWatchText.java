@@ -42,8 +42,8 @@ final class TransitWatchText {
             action=heading.startsWith("即将")?"即将到达":join("步行",distance," ");
             target=join(station,port.isEmpty()?"":port+"出站"," · ");
         }else if(state.equals("wait")){
-            int minutes = arrivalMinutes(eta);
-            action=imminentArrival(eta)?"即将到站":minutes>=0?minutes+"分钟到站":"候车中";
+            action=waitingAction(heading,eta);
+            if ("候车中".equals(action)) action=waitingAction("",detail);
             target=join(station,port.isEmpty()?"":port+"进站"," · ");
         }else if(state.equals("ride")||state.equals("transfer")||state.equals("alight")){
             action=heading.replaceAll("\\s+","");
@@ -89,6 +89,15 @@ final class TransitWatchText {
     }
     static boolean imminentArrival(String text) {
         return firstVehicleText(text).contains("即将到站");
+    }
+    static String waitingAction(String heading, String eta) {
+        String primary = clean(heading) + " " + firstVehicleText(eta);
+        if (primary.contains("停运")) return "已停运";
+        if (primary.contains("已到站") || primary.contains("车辆进站")) return "车辆已到站";
+        if (imminentArrival(eta) || imminentArrival(heading)) return "即将到站";
+        int minutes = arrivalMinutes(eta);
+        if (minutes < 0) minutes = arrivalMinutes(heading);
+        return minutes >= 0 ? minutes+"分钟到站" : "候车中";
     }
     private static String firstVehicleText(String text) {
         return text == null ? "" : text.split("下一[班辆趟]|第\\s*2\\s*[辆班趟]", 2)[0];

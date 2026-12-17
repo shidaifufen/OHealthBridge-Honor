@@ -1,22 +1,132 @@
 package dev.ohealth.watchlocal;
-import android.app.Activity;import android.os.*;import android.content.*;import android.content.pm.PackageManager;import android.provider.Settings;import android.widget.*;import org.json.*;import java.io.*;import java.nio.charset.StandardCharsets;
-public final class MainActivity extends Activity {
+import android.app.AlertDialog;import android.os.*;import android.content.*;import android.content.pm.PackageManager;import android.provider.Settings;import android.view.View;import android.widget.*;import org.json.*;import java.io.*;import java.nio.charset.StandardCharsets;
+public final class MainActivity extends WatchPage {
  private TextView info;private boolean watch;
- public void onCreate(Bundle state){super.onCreate(state);watch=getPackageManager().hasSystemFeature("android.hardware.type.watch");if(Build.VERSION.SDK_INT>=31 && checkSelfPermission("android.permission.BLUETOOTH_CONNECT")!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{"android.permission.BLUETOOTH_CONNECT"},4);Pairing.inventory(this);ScrollView scroll=new ScrollView(this);LinearLayout box=new LinearLayout(this);box.setOrientation(1);box.setPadding(36,48,36,48);scroll.addView(box);info=new TextView(this);info.setTextSize(16);box.addView(info);
-  if(watch){
+ @Override public void onCreate(Bundle state) {
+  super.onCreate(state);
+  watch = getPackageManager().hasSystemFeature("android.hardware.type.watch");
+  if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission("android.permission.BLUETOOTH_CONNECT")
+          != PackageManager.PERMISSION_GRANTED) {
+   requestPermissions(new String[]{"android.permission.BLUETOOTH_CONNECT"}, 4);
+  }
+  Pairing.inventory(this);
+  LinearLayout root = page(watch ? "手表语音桥" : "米家转接");
+  SharedPreferences relay = getSharedPreferences("relay", MODE_PRIVATE);
+
+  if (watch) {
    AccessibilityGuard.ensure(this);
-   if(getSharedPreferences("relay",0).getBoolean("navigation_enabled",true))try{startForegroundService(new Intent(this,RelayService.class));}catch(RuntimeException ignored){}
-   Button nav=new Button(this);nav.setText("启用导航提醒");nav.setOnClickListener(v->{getSharedPreferences("relay",0).edit().putBoolean("navigation_enabled",true).apply();startForegroundService(new Intent(this,RelayService.class));info.append("\n导航提醒已启用");});box.addView(nav);
-   Button stopNav=new Button(this);stopNav.setText("停用导航提醒");stopNav.setOnClickListener(v->{getSharedPreferences("relay",0).edit().putBoolean("navigation_enabled",false).apply();getSharedPreferences("navigation_haptics",0).edit().putBoolean("enabled",false).putBoolean("active",false).apply();stopService(new Intent(this,RelayService.class));info.append("\n导航提醒已停用");});box.addView(stopNav);
-   WatchEndpointSync.start(this);info.setText("手表米家语音\n\n对小布说：\n米家，打开台灯\n米家，执行回家场景\n米家测试，打开台灯\n米家，连接测试\n\n设备名和场景名以手机米家直连为准。手机可保持锁屏。\n\n已配对蓝牙桥会同步 Wi-Fi 地址给手机安装页；启用导航提醒服务后，换网会自动更新。\n\n也支持打开米窝、微思应用商店。\n");Button sync=new Button(this);sync.setText("同步无线安装地址");sync.setOnClickListener(v->WatchEndpointSync.start(this));box.addView(sync);Button settings=new Button(this);settings.setText("无障碍设置");settings.setOnClickListener(v->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));box.addView(settings);}
-  else{info.setText("手表米家语音 · 手机接收端\n\n通过已配对手表转接米家直连，不复制登录凭证。\n");Button start=new Button(this);start.setText("启用蓝牙转接");start.setOnClickListener(v->enable());box.addView(start);Button stop=new Button(this);stop.setText("停用蓝牙转接");stop.setOnClickListener(v->{getSharedPreferences("relay",0).edit().putBoolean("enabled",false).apply();stopService(new Intent(this,RelayService.class));info.append("\n已停用");});box.addView(stop);if(getSharedPreferences("relay",0).getBoolean("enabled",true))enable();}
-  if(watch){Button wrist=new Button(this);wrist.setText("双翻腕练习");wrist.setOnClickListener(v->startActivity(new Intent(this,WristGestureActivity.class)));box.addView(wrist,0);}
-  Button check=new Button(this);check.setText("检查连接和匹配（不执行）");check.setOnClickListener(v->check());box.addView(check);Button recent=new Button(this);recent.setText("最近结果");recent.setOnClickListener(v->startActivity(new Intent(this,ResultActivity.class)));box.addView(recent);setContentView(scroll);
-  if(getIntent().getBooleanExtra("check_only",false))check();
-  if(getIntent().getBooleanExtra("protocol_check",false)){try{String checks="{\"wireChecks\":"+WireChecks.run()+"}";try(FileOutputStream f=openFileOutput("protocol-check.json",MODE_PRIVATE)){f.write(checks.getBytes(StandardCharsets.UTF_8));}info.append(checks);}catch(Exception e){info.append(e.getClass().getSimpleName());}}
+   if (relay.getBoolean("navigation_enabled", true)) startNavigation();
+   WatchEndpointSync.start(this);
+   LinearLayout features = card(root);
+   action(features, "手腕手势 ›", () -> startActivity(new Intent(this, WristGestureActivity.class)));
+   musicCompatibility(features);
+   Switch navigation = new Switch(this);
+   navigation.setText("导航提醒");
+   navigation.setTextSize(14);
+   navigation.setMinHeight(dp(44));
+   navigation.setChecked(relay.getBoolean("navigation_enabled", true));
+   features.addView(navigation);
+   navigation.setOnCheckedChangeListener((button, enabled) -> {
+    if (enabled && !startNavigation()) {
+     button.setChecked(false);
+     return;
+    }
+    relay.edit().putBoolean("navigation_enabled", enabled).apply();
+    if (!enabled) {
+     getSharedPreferences("navigation_haptics", MODE_PRIVATE).edit()
+             .putBoolean("active", false).apply();
+     stopService(new Intent(this, RelayService.class));
+    }
+   });
+  } else {
+   LinearLayout features = card(root);
+   action(features, "启用蓝牙转接", this::enable);
+   action(features, "打开米家直连 ›", () -> {
+    Intent open = getPackageManager().getLaunchIntentForPackage("io.github.mangi.mijiadirect");
+    if (open != null) startActivity(open);
+    else showStatus("手机找不到米家直连");
+   });
+   action(features, "停用蓝牙转接", () -> {
+    relay.edit().putBoolean("enabled", false).apply();
+    stopService(new Intent(this, RelayService.class));
+    showStatus("蓝牙转接已停用");
+   });
+  }
+  LinearLayout diagnostics = card(root);
+  action(diagnostics, "检查连接 ›", this::check);
+  info = body(diagnostics, "");
+  info.setVisibility(View.GONE);
+  action(diagnostics, "最近结果 ›", () -> startActivity(new Intent(this, ResultActivity.class)));
+  if (watch) {
+   action(diagnostics, "同步无线安装地址", () -> WatchEndpointSync.start(this));
+   action(diagnostics, "无障碍设置 ›",
+           () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+  }
+  body(card(root), watch ? "对小布说「米家，打开台灯」，或说「米家，连接测试」。"
+          : "通过已配对手表转接米家直连。");
+  if (!watch && relay.getBoolean("enabled", true)) enable();
+  if (getIntent().getBooleanExtra("check_only", false)) check();
+  if (getIntent().getBooleanExtra("protocol_check", false)) publishProtocolCheck();
+ }
+
+ private void showStatus(String message) {
+  info.setText(message);
+  info.setVisibility(View.VISIBLE);
+ }
+
+ private boolean startNavigation() {
+  try {
+   startForegroundService(new Intent(this, RelayService.class));
+   return true;
+  } catch (RuntimeException unavailable) {
+   Toast.makeText(this, "无法启动导航提醒", Toast.LENGTH_SHORT).show();
+   return false;
+  }
+ }
+
+ private void musicCompatibility(LinearLayout features) {
+  if (!"OWW261".equals(Build.DEVICE)) return;
+  action(features, "手机音乐兼容 ›", () -> {
+   String flag = "heytap_scene_sense_enable";
+   boolean smart = Settings.Global.getInt(getContentResolver(), flag, 0) == 1;
+   new AlertDialog.Builder(this)
+           .setTitle("手机音乐兼容")
+           .setMessage(smart ? "表盘智能执行已开启，固件会忽略手机音乐事件。切换后表盘双指快捷方式可能恢复为原先的设置。"
+                   : "已选原生手机音乐。播放后若表端仍为空，请重新打开手机健康并等手表连接。")
+           .setNegativeButton("返回", null)
+           .setPositiveButton(smart ? "启用手机音乐" : "系统手势设置", (dialog, which) -> {
+            if (smart) {
+             boolean saved = false;
+             try {
+              saved = Settings.Global.putInt(getContentResolver(), flag, 0);
+             } catch (SecurityException ignored) {}
+             Toast.makeText(this, saved ? "请播放音乐后在表端检查" : "缺少修改系统设置的权限",
+                     Toast.LENGTH_SHORT).show();
+            } else {
+             try {
+              startActivity(new Intent().setClassName("com.android.settings",
+                      "com.android.settings.heytap.gesture.GestureMainActivity"));
+             } catch (ActivityNotFoundException missing) {
+              startActivity(new Intent(Settings.ACTION_SETTINGS));
+             }
+            }
+           }).show();
+  });
+ }
+
+ private void publishProtocolCheck() {
+  try {
+   String checks = "{\"wireChecks\":" + WireChecks.run() + "}";
+   try (FileOutputStream out = openFileOutput("protocol-check.json", MODE_PRIVATE)) {
+    out.write(checks.getBytes(StandardCharsets.UTF_8));
+   }
+   showStatus(checks);
+  } catch (Exception error) {
+   showStatus(error.getClass().getSimpleName());
+  }
  }
  protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);if(watch)WatchEndpointSync.start(this);if(i.getBooleanExtra("check_only",false))check();}
- private void enable(){try{Pairing p=Pairing.load(this);if(!p.role.equals("phone"))throw new IOException();getSharedPreferences("relay",0).edit().putBoolean("enabled",true).apply();startForegroundService(new Intent(this,RelayService.class));info.append("\n蓝牙转接已启用");}catch(Exception e){info.append("\n尚未完成本机配对初始化");}}
- private void check(){info.append("\n检查中…");new Thread(()->{JSONObject result;try{String id=java.util.UUID.randomUUID().toString();if(watch)result=RelayClient.request(this,"","probe",id);else{Bundle b=new Bundle();b.putString("mode","probe");b.putString("id",id);b.putString("query","");Bundle r=getContentResolver().call(android.net.Uri.parse("content://dev.ohealth.bridge.watch.voice"),"voice",null,b);result=new JSONObject().put("ok",r!=null&&r.getBoolean("ok",false)).put("matched",r!=null&&r.getBoolean("matched",false)).put("message",r==null?"无结果":r.getString("message"));}result.put("wireChecks",WireChecks.run());if(!watch){Bundle checks=getContentResolver().call(android.net.Uri.parse("content://dev.ohealth.bridge.watch.voice"),"check_internal",null,null);result.put("journalChecks",checks==null?0:checks.getInt("journalChecks",0));}}catch(Exception e){try(PrintWriter out=new PrintWriter(openFileOutput("check-error.txt",MODE_PRIVATE))){e.printStackTrace(out);}catch(Exception ignored){}result=new JSONObject();try{result.put("ok",false).put("message","检查失败："+e.getClass().getSimpleName());}catch(Exception ignored){}}
-  final String status=result.toString();final String display=result.optString("message","检查结束");try(FileOutputStream f=openFileOutput("last-check.json",MODE_PRIVATE)){f.write(status.getBytes(StandardCharsets.UTF_8));}catch(Exception ignored){}runOnUiThread(()->info.append("\n"+(watch?display:display.replace("蓝牙和米家","手机米家"))));},"WatchVoiceCheck").start();}
+ private void enable(){try{Pairing p=Pairing.load(this);if(!p.role.equals("phone"))throw new IOException();getSharedPreferences("relay",0).edit().putBoolean("enabled",true).apply();startForegroundService(new Intent(this,RelayService.class));showStatus("蓝牙转接已启用");}catch(Exception e){showStatus("尚未完成本机配对初始化");}}
+ private void check(){showStatus("检查中…");new Thread(()->{JSONObject result;try{String id=java.util.UUID.randomUUID().toString();if(watch)result=RelayClient.request(this,"","probe",id);else{Bundle b=new Bundle();b.putString("mode","probe");b.putString("id",id);b.putString("query","");Bundle r=getContentResolver().call(android.net.Uri.parse("content://dev.ohealth.bridge.watch.voice"),"voice",null,b);result=new JSONObject().put("ok",r!=null&&r.getBoolean("ok",false)).put("matched",r!=null&&r.getBoolean("matched",false)).put("message",r==null?"无结果":r.getString("message"));}result.put("wireChecks",WireChecks.run());if(!watch){Bundle checks=getContentResolver().call(android.net.Uri.parse("content://dev.ohealth.bridge.watch.voice"),"check_internal",null,null);result.put("journalChecks",checks==null?0:checks.getInt("journalChecks",0));}}catch(Exception e){try(PrintWriter out=new PrintWriter(openFileOutput("check-error.txt",MODE_PRIVATE))){e.printStackTrace(out);}catch(Exception ignored){}result=new JSONObject();try{result.put("ok",false).put("message","检查失败："+e.getClass().getSimpleName());}catch(Exception ignored){}}
+  final String status=result.toString();final String display=result.optString("message","检查结束");try(FileOutputStream f=openFileOutput("last-check.json",MODE_PRIVATE)){f.write(status.getBytes(StandardCharsets.UTF_8));}catch(Exception ignored){}runOnUiThread(()->showStatus(watch?display:display.replace("蓝牙和米家","手机米家")));},"WatchVoiceCheck").start();}
 }

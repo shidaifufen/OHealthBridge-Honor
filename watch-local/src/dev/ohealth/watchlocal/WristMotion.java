@@ -1,127 +1,343 @@
 package dev.ohealth.watchlocal;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 
-/**
- * Feeds accelerometer samples to all active gesture detectors.
- *
- * <p>Three gestures are recognised independently from the same sensor stream:
- * <ul>
- *   <li>{@link Gesture#DOUBLE_SHAKE} — two alternating lateral wrist shakes</li>
- *   <li>{@link Gesture#FLICK_DOWN}   — single sharp downward wrist flick</li>
- *   <li>{@link Gesture#FLIP}         — palm reversal (face-up ↔ face-down)</li>
- * </ul>
- *
- * <p>Gravity is removed with an EMA low-pass filter (α=0.8) before feeding the
- * lateral-shake and flick detectors. The flip detector receives raw samples because
- * it needs the gravity component to determine face orientation.
- *
- * <p>An optional {@link Telemetry} sink receives every sample's live magnitudes and
- * the detectors' numeric progress messages, which the practice page visualises.
- */
+import java.util.EnumMap;
+import java.util.Map;
+import java.util.function.Consumer;
+
+/** Runs the configured detectors against one accelerometer stream. */
 final class WristMotion implements SensorEventListener {
     static final String PREFS = "wrist_gesture";
-    // Start thresholds in m/s^2 per sensitivity level (0 sensitive, 1 standard, 2 steady).
-    private static final float[] THRESHOLDS       = {2.0f, 2.6f, 3.4f};
-    // Flick thresholds — intentionally higher to avoid walking / step artefacts.
-    private static final float[] FLICK_THRESHOLDS = {5.5f, 7.0f, 9.0f};
-    // EMA coefficient for low-pass gravity estimate. 0.8 converges in ~200 ms at 50 Hz.
-    private static final float ALPHA = 0.8f;
+    static final String PROFILE_PREFIX = "profile.";
+    private static final float ALPHA = .8f;
 
-    /** Practice-page visualization sink; null disables. */
     interface Telemetry {
-        /** Live magnitudes: lateral linear accel, downward linear Z, raw Z (gravity incl.). */
-        void sample(float shakeLateral, float flickDown, float flipRawZ);
-        /** Detector progress / result message (same strings logged for adb). */
+        void sample(float magnitude);
         void event(String message);
+        void flipPosition(WristFlipDetector.Position position, float degrees);
+        void recordingState(WristFlipRecording.State state);
+        void recorded(WristFlipRecording.Sample sample);
+        void recognized(float strength, long timing, WristFlickDetector.Direction flickDirection);
     }
 
     private final SensorManager sensors;
-    private final java.util.function.Consumer<Gesture> onGesture;
+    private final SharedPreferences prefs;
+    private final Consumer<Gesture> onGesture;
     private final Telemetry telemetry;
-    private WristTurnDetector shakeDetector;
-    private WristFlickDetector flickDetector;
-    private WristFlipDetector flipDetector;
-    // Gravity estimate maintained by low-pass filter; reset on each start().
+    private final Consumer<Boolean> downFlipGuard;
+    private final WristMotionGate motionGate;
+    private boolean motionArmed;
+    private boolean downFlipGuardActive;
+    private WristTurnDetector shake;
+    private WristFlickDetector flick;
+    private final EnumMap<Gesture, WristFlipDetector> flips = new EnumMap<>(Gesture.class);
+    private final EnumMap<Gesture, WristFlipRecording> recordings = new EnumMap<>(Gesture.class);
+    private boolean recordingOnly;
     private float gx, gy, gz;
+    private long readyAt;
+    private long lastRejectedAt, lastFlipAt = -1;
 
-    WristMotion(Context context, java.util.function.Consumer<Gesture> onGesture) {
-        this(context, onGesture, null);
+    WristMotion(Context context, Consumer<Gesture> onGesture, Telemetry telemetry) {
+        this(context, onGesture, telemetry, null);
     }
 
-    WristMotion(Context context, java.util.function.Consumer<Gesture> onGesture,
-                Telemetry telemetry) {
+    WristMotion(Context context, Consumer<Gesture> onGesture, Telemetry telemetry,
+                Consumer<Boolean> downFlipGuard) {
         sensors = context.getSystemService(SensorManager.class);
+        prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         this.onGesture = onGesture;
         this.telemetry = telemetry;
+        this.downFlipGuard = downFlipGuard;
+        motionGate = downFlipGuard == null ? null : new WristMotionGate();
     }
 
-    static float shakeThreshold(int sensitivity) {
-        return THRESHOLDS[clamp(sensitivity)];
+    static WristGestureProfile profile(SharedPreferences prefs, Gesture gesture) {
+        String key = profileKey(gesture);
+        WristGestureProfile defaults = defaults(prefs, gesture);
+        if (gesture.isFlip()) {
+            if (gesture == Gesture.FLIP && (prefs.contains(key + ".threshold") || prefs.contains(key + ".window"))) {
+                defaults = WristGestureProfile.fromLegacyFlip(prefs.getInt(key + ".threshold", 50),
+                        prefs.getInt(key + ".window", 600));
+            }
+            boolean oldGravityThreshold = !prefs.contains(key + ".angle") && prefs.contains(key + ".threshold");
+            int angle = oldGravityThreshold ? WristGestureProfile.previousThreshold(defaults.thresholdTenths)
+                    : storedThreshold(prefs, key, ".angle", defaults.thresholdTenths);
+            return new WristGestureProfile(gesture, angle, prefs.getInt(key + ".return_window", defaults.windowMs));
+        }
+        return new WristGestureProfile(gesture, storedThreshold(prefs, key, ".threshold", defaults.thresholdTenths),
+                prefs.getInt(key + ".window", defaults.windowMs),
+                gesture == Gesture.FLICK_DOWN ? WristFlickDetector.Direction.from(prefs.getFloat(key + ".x", 0),
+                        prefs.getFloat(key + ".y", 0), prefs.getFloat(key + ".z", -1)) : null);
     }
 
-    static float flickThreshold(int sensitivity) {
-        return FLICK_THRESHOLDS[clamp(sensitivity)];
+    private static int storedThreshold(SharedPreferences prefs, String key, String suffix, int fallback) {
+        if (!prefs.contains(key + suffix)) return fallback;
+        int value = prefs.getInt(key + suffix, fallback);
+        return prefs.getBoolean(key + ".threshold_v26", false) ? value : WristGestureProfile.previousThreshold(value);
     }
 
-    private static int clamp(int s) {
-        return Math.max(0, Math.min(THRESHOLDS.length - 1, s));
+    static WristGestureProfile defaults(SharedPreferences prefs, Gesture gesture) {
+        return WristGestureProfile.defaults(gesture, prefs.getInt(WristGestureService.SENSITIVITY, 1));
     }
 
-    boolean start(int sensitivity) {
+    static void save(SharedPreferences prefs, Gesture gesture, WristGestureProfile profile) {
+        String key = profileKey(gesture);
+        SharedPreferences.Editor edit = prefs.edit().putBoolean(key + ".threshold_v26", true);
+        if (gesture.isFlip()) {
+            edit.putInt(key + ".angle", profile.thresholdTenths).putInt(key + ".return_window", profile.windowMs)
+                    .remove(key + ".threshold").remove(key + ".window");
+        } else {
+            edit.putInt(key + ".threshold", profile.thresholdTenths).putInt(key + ".window", profile.windowMs);
+        }
+        if (gesture == Gesture.FLICK_DOWN) {
+            edit.putFloat(key + ".x", profile.flickDirection.x).putFloat(key + ".y", profile.flickDirection.y)
+                    .putFloat(key + ".z", profile.flickDirection.z);
+        }
+        edit.apply();
+    }
+
+    static void reset(SharedPreferences prefs, Gesture gesture) {
+        String key = profileKey(gesture);
+        SharedPreferences.Editor edit = prefs.edit().remove(key + ".threshold_v26").remove(key + ".threshold").remove(key + ".window")
+                .remove(key + ".angle").remove(key + ".return_window")
+                .remove(key + ".x").remove(key + ".y").remove(key + ".z");
+        if (gesture.isFlip()) clearRecording(edit, gesture);
+        edit.apply();
+    }
+
+    private static String recordingKey(Gesture gesture) {
+        return gesture == Gesture.FLIP ? "profile.flip_record." : "profile.flip_down_record.";
+    }
+
+    static WristFlipRecording.Sample recordedFlip(SharedPreferences prefs, Gesture gesture) {
+        String key = recordingKey(gesture);
+        WristFlipRecording.Sample sample = new WristFlipRecording.Sample(
+                prefs.getFloat(key + "x", 0), prefs.getFloat(key + "y", 0),
+                prefs.getFloat(key + "z", 0), prefs.getInt(key + "time", 0));
+        return sample.valid() ? sample : null;
+    }
+
+    static void saveRecording(SharedPreferences prefs, Gesture gesture, WristFlipRecording.Sample sample) {
+        String key = recordingKey(gesture);
+        prefs.edit().putFloat(key + "x", sample.x * sample.degrees)
+                .putFloat(key + "y", sample.y * sample.degrees)
+                .putFloat(key + "z", sample.z * sample.degrees)
+                .putInt(key + "time", (int)sample.durationMs)
+                .putInt(profileKey(gesture) + ".angle", (int)Math.max(100, sample.degrees * 6f))
+                .putBoolean(profileKey(gesture) + ".threshold_v26", true)
+                .putInt(profileKey(gesture) + ".return_window",
+                        (int)Math.max(850, Math.min(2200, sample.durationMs * 1.5f + 150)))
+                .apply();
+    }
+
+    static void clearRecording(SharedPreferences.Editor edit, Gesture gesture) {
+        String key = recordingKey(gesture);
+        edit.remove(key + "x").remove(key + "y")
+                .remove(key + "z").remove(key + "time");
+    }
+
+    boolean startFlipRecording(Gesture gesture) {
         stop();
-        Sensor accel = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
-        if (accel == null) return false;
-        int index = clamp(sensitivity);
-        shakeDetector = new WristTurnDetector(THRESHOLDS[index], 0, this::detectorEvent);
-        flickDetector = new WristFlickDetector(FLICK_THRESHOLDS[index], this::detectorEvent);
-        flipDetector  = new WristFlipDetector(this::detectorEvent);
-        gx = 0; gy = 0; gz = 0;
+        Sensor gyro = sensors == null ? null : sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+        if (gyro == null) return false;
+        recordings.put(gesture, new WristFlipRecording(null, true, 12, WristFlipRecording.MAX_MS));
+        recordingOnly = true;
+        if (sensors.registerListener(this, gyro, 20_000, 0)) return true;
+        stop();
+        return false;
+    }
+
+    private static String profileKey(Gesture gesture) { return PROFILE_PREFIX + gesture.name(); }
+
+    boolean start(Map<Gesture, WristGestureProfile> profiles) { return start(profiles, false, false); }
+
+    boolean start(Map<Gesture, WristGestureProfile> profiles, boolean calibrating, boolean singleShake) {
+        stop();
+        Sensor accel = sensors == null ? null : sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        if (accel == null || profiles.isEmpty()) return false;
+        WristGestureProfile p = profiles.get(Gesture.DOUBLE_SHAKE);
+        if (p != null) shake = new WristTurnDetector(p.threshold(), p.windowMs, this::detectorEvent, singleShake);
+        p = profiles.get(Gesture.FLICK_DOWN);
+        if (p != null) flick = new WristFlickDetector(p.threshold(), p.windowMs, p.flickDirection,
+                calibrating, this::detectorEvent);
+        boolean gyroReady = false;
+        for (Gesture gesture : new Gesture[]{Gesture.FLIP, Gesture.FLIP_DOWN}) {
+            p = profiles.get(gesture);
+            if (p == null) continue;
+            WristFlipRecording.Sample sample = recordedFlip(prefs, gesture);
+            if (sample != null && !gyroReady) {
+                Sensor gyro = sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+                gyroReady = gyro != null && sensors.registerListener(this, gyro, 20_000, 0);
+            }
+            if (sample != null && gyroReady) {
+                recordings.put(gesture, new WristFlipRecording(sample, false, p.threshold(), p.windowMs));
+            } else {
+                flips.put(gesture, new WristFlipDetector(p.threshold(), p.windowMs,
+                        this::detectorEvent, gesture == Gesture.FLIP_DOWN));
+            }
+        }
+        readyAt = 0;
+        lastFlipAt = -1;
+        if (motionGate != null) {
+            Sensor offBody = sensors.getDefaultSensor(Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT, true);
+            if (offBody == null) offBody = sensors.getDefaultSensor(Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT, false);
+            boolean listening = offBody != null && sensors.registerListener(this, offBody, SensorManager.SENSOR_DELAY_NORMAL);
+            android.util.Log.i("WatchWristGesture", "off-body sensor registered=" + listening);
+        }
         if (sensors.registerListener(this, accel, 20_000, 0)) return true;
         stop();
         return false;
     }
 
     private void detectorEvent(String message) {
-        android.util.Log.i("WatchWristGesture", message);
         if (telemetry != null) telemetry.event(message);
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastRejectedAt >= 3000) {
+            lastRejectedAt = now;
+            android.util.Log.d("WatchWristGesture", "detector rejected: " + message);
+        }
+    }
+
+    boolean flipInProgress() {
+        for (WristFlipDetector detector : flips.values()) {
+            if (detector.inProgress()) return true;
+        }
+        for (WristFlipRecording detector : recordings.values()) {
+            if (detector.inProgress()) return true;
+        }
+        return false;
     }
 
     void stop() {
-        shakeDetector = null;
-        flickDetector = null;
-        flipDetector  = null;
         if (sensors != null) sensors.unregisterListener(this);
+        shake = null;
+        flick = null;
+        flips.clear();
+        recordings.clear();
+        recordingOnly = false;
+        if (motionGate != null) motionGate.reset();
+        motionArmed = false;
+        updateDownFlipGuard(false);
+    }
+
+    boolean permitsPinch() {
+        return motionGate == null || motionGate.permitsPinch(android.os.SystemClock.elapsedRealtime());
+    }
+
+    private void disarmMotion() {
+        if (!motionArmed) return;
+        motionArmed = false;
+        if (shake != null) shake.discardSequence();
+        if (flick != null) flick.discardSequence();
+        for (WristFlipDetector detector : flips.values()) detector.discardSequence();
+        for (WristFlipRecording detector : recordings.values()) detector.discardSequence();
+        updateDownFlipGuard(false);
     }
 
     @Override public void onSensorChanged(SensorEvent event) {
-        if (event.sensor.getType() != Sensor.TYPE_ACCELEROMETER) return;
         long now = event.timestamp / 1_000_000;
+        if (event.sensor.getType() == Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT) {
+            if (motionGate != null) {
+                motionGate.wearingChanged(event.values[0] >= .5f, now);
+                if (!motionGate.permitsPinch(now)) disarmMotion();
+                android.util.Log.d("WatchWristGesture", "off-body sensor worn=" + (event.values[0] >= .5f));
+            }
+            return;
+        }
         float x = event.values[0], y = event.values[1], z = event.values[2];
-
-        // Flip detector needs raw (gravity-included) values.
-        if (flipDetector != null && flipDetector.update(now, x, y, z))
-            onGesture.accept(Gesture.FLIP);
-
-        // EMA low-pass extracts gravity; subtract for linear acceleration.
+        if (event.sensor.getType() == Sensor.TYPE_GYROSCOPE) {
+            if (motionGate != null && !motionArmed) return;
+            for (Map.Entry<Gesture, WristFlipRecording> item : recordings.entrySet()) {
+                WristFlipRecording detector = item.getValue();
+                boolean hit = detector.update(now, x, y, z);
+                if (telemetry != null) telemetry.recordingState(detector.state);
+                if (hit) {
+                    if (recordingOnly) telemetry.recorded(detector.recognized);
+                    else {
+                        lastFlipAt = now;
+                        if (shake != null) shake.discardSequence();
+                        if (flick != null) flick.discardSequence();
+                        recognized(item.getKey(), detector.recognized.degrees, detector.recognized.durationMs, null);
+                    }
+                    return;
+                }
+            }
+            return;
+        }
+        if (event.sensor.getType() != Sensor.TYPE_ACCELEROMETER) return;
+        if (readyAt == 0) {
+            gx = x;
+            gy = y;
+            gz = z;
+            readyAt = now + 120;
+        }
         gx = ALPHA * gx + (1 - ALPHA) * x;
         gy = ALPHA * gy + (1 - ALPHA) * y;
         gz = ALPHA * gz + (1 - ALPHA) * z;
+        if (now < readyAt) return;
+
         float lx = x - gx, ly = y - gy, lz = z - gz;
+        if (motionGate != null) {
+            if (!motionGate.sample(now, lx, ly, lz)) {
+                disarmMotion();
+                return;
+            }
+            motionArmed = true;
+        }
+        if (telemetry != null) {
+            float magnitude = !flips.isEmpty() ? Math.abs(z)
+                    : flick != null ? flick.signal(lx, ly, lz) : Math.max(Math.abs(lx), Math.abs(ly));
+            telemetry.sample(magnitude);
+        }
+        boolean flipInProgress = false;
+        for (Map.Entry<Gesture, WristFlipDetector> item : flips.entrySet()) {
+            WristFlipDetector detector = item.getValue();
+            boolean hit = detector.update(now, x, y, z);
+            if (telemetry != null) telemetry.flipPosition(detector.position(now), detector.excursion());
+            if (item.getKey() == Gesture.FLIP_DOWN) updateDownFlipGuard(detector.rotationStarted());
+            if (hit) {
+                lastFlipAt = now;
+                if (shake != null) shake.discardSequence();
+                if (flick != null) flick.discardSequence();
+                recognized(item.getKey(), detector.recognizedStrength, detector.recognizedTiming, null);
+                return;
+            }
+            flipInProgress |= detector.inProgress();
+        }
+        for (WristFlipRecording detector : recordings.values()) flipInProgress |= detector.inProgress();
+        if (flipInProgress) {
+            if (shake != null) shake.discardSequence();
+            if (flick != null) flick.discardSequence();
+            return;
+        }
+        if (flick != null && flick.update(now, lx, ly, lz)) {
+            if (shake != null) shake.discardSequence();
+            recognized(Gesture.FLICK_DOWN, flick.recognizedStrength, flick.recognizedTiming, flick.recognizedDirection);
+        } else if (shake != null && shake.update(now, lx, ly, lz, 0, 0)) {
+            if (lastFlipAt >= 0 && WristGestureRules.flipAfterMotion(now - lastFlipAt, shake.recognizedStrength)) {
+                detectorEvent("weak lateral motion after flip strength=" + shake.recognizedStrength);
+                return;
+            }
+            recognized(Gesture.DOUBLE_SHAKE, shake.recognizedStrength, shake.recognizedTiming, null);
+        }
+    }
 
-        if (telemetry != null)
-            telemetry.sample(Math.max(Math.abs(lx), Math.abs(ly)),
-                    Math.max(0f, -lz), Math.abs(z));
+    private void updateDownFlipGuard(boolean active) {
+        if (downFlipGuardActive == active) return;
+        downFlipGuardActive = active;
+        if (downFlipGuard != null) downFlipGuard.accept(active);
+    }
 
-        if (shakeDetector != null && shakeDetector.update(now, lx, ly, lz, 0, 0))
-            onGesture.accept(Gesture.DOUBLE_SHAKE);
-
-        if (flickDetector != null && flickDetector.update(now, lx, ly, lz))
-            onGesture.accept(Gesture.FLICK_DOWN);
+    private void recognized(Gesture gesture, float strength, long timing, WristFlickDetector.Direction direction) {
+        android.util.Log.d("WatchWristGesture", "recognized=" + gesture + " strength=" + strength + " durationMs=" + timing);
+        if (telemetry != null) telemetry.recognized(strength, timing, direction);
+        onGesture.accept(gesture);
     }
 
     @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}

@@ -6,6 +6,9 @@ enum Gesture {
     DOUBLE_SHAKE,
     /** Single sharp downward wrist flick (like shaking water off). */
     FLICK_DOWN,
-    /** Palm flip: face-up to face-down or vice versa within 600 ms. */
     FLIP,
+    FLIP_DOWN,
+    PINCH;
+
+    boolean isFlip() { return this == FLIP || this == FLIP_DOWN; }
 }

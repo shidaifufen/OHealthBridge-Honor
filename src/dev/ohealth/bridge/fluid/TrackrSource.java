@@ -93,7 +93,7 @@ public final class TrackrSource {
             if(route.find())line=route.group();
             JSONArray legs=new JSONArray().put(new JSONObject().put("label",sub.isEmpty()?"当前行程":sub).put("color",0xff2692ee).put("weight",1));
             AmapSceneData trip=new AmapSceneData(103,false,title,body+" · "+sub,-1,-1,-1,null,line,0);
-            trip.transitPresentation=TransitPresentation.build(title,line,station,"",body,sub,state,0xff2692ee,0,legs,0);
+            trip.transitPresentation=TransitPresentation.build(title,line,station,"",body,sub,state,0xff2692ee,-1,legs,0);
             active=true;AmapSceneSource.send(trip);
         }catch(Exception e){Xp.log("OHealthBridge.Trackr","notification_rejected "+e.getClass().getSimpleName());}
     }
@@ -114,7 +114,7 @@ public final class TrackrSource {
             String heading=line+" · "+station;
             JSONArray legs=new JSONArray().put(new JSONObject().put("label",sub.isEmpty()?"地铁实时到站":sub).put("color",0xff2692ee).put("weight",1));
             AmapSceneData trip=new AmapSceneData(103,false,heading,text,-1,-1,-1,null,line,0);
-            trip.transitPresentation=TransitPresentation.build(heading,line,station,"",text,sub,state,0xff2692ee,0,legs,0);
+            trip.transitPresentation=TransitPresentation.build(heading,line,station,"",text,sub,state,0xff2692ee,-1,legs,0);
             active=true;AmapSceneSource.send(trip);return true;
         }return false;
     }

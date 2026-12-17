@@ -18,14 +18,12 @@ import dev.ohealth.bridge.Xp;
 /**
  * Publishes actual Android media sessions to the paired watch's native SceneSense service.
  *
- * <p><b>DISABLED in honor.32</b>: class=118 MCU packets with our current SceneWire envelope
- * cause the watch-side musiccontroller to crash immediately after receipt, taking down
- * Health's own SID=8 music channel with it. The correct SceneSense$SceneSyncMessage proto
- * framing must be reverse-engineered from dataengine DEX before re-enabling. Set
- * {@link #ENABLED} back to true once the proto layout is confirmed.
+ * <p>The experimental class 118 transport stays disabled. Watch X3 can receive
+ * media over Health's existing SID 8 route with the watch's SceneSense mode off.
+ * The firmware's protobuf descriptors match the outer envelope; class 118 routing
+ * and failures in the native consumer still need end-to-end validation.
  */
 public final class HonorSceneBridge {
-    /** Set false to prevent class=118 packets that crash watch musiccontroller. */
     private static final boolean ENABLED = false;
     private static final String TAG = "OHealthBridge.Scene";
     private static final Handler main = new Handler(Looper.getMainLooper());

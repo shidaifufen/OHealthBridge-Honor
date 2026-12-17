@@ -39,9 +39,12 @@ public final class LocalVoiceService extends AccessibilityService {
         long now=SystemClock.elapsedRealtime();
         handled.entrySet().removeIf(e->now-e.getValue()>8000);
         if(handled.containsKey(candidate))return;
-        handled.put(candidate,now);
         if(command!=null){
-            if(!busy.compareAndSet(false,true))return;
+            if(!busy.compareAndSet(false,true)){
+                ResultActivity.publish(this,"上一条米家请求还在处理，请稍后再说。");
+                return;
+            }
+            handled.put(candidate,now);
             final String requestId=java.util.UUID.randomUUID().toString();
             performGlobalAction(GLOBAL_ACTION_BACK);
             main.postDelayed(()->{
@@ -56,6 +59,7 @@ public final class LocalVoiceService extends AccessibilityService {
             },120);
             return;
         }
+        handled.put(candidate,now);
         // Explicit safe activity: MiioGhostActivity's launcher can toggle a bound device.
         Intent intent=new Intent().setComponent(ComponentName.unflattenFromString(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
         performGlobalAction(GLOBAL_ACTION_BACK);
@@ -95,6 +99,6 @@ public final class LocalVoiceService extends AccessibilityService {
         if((PREFIX+"answer_item_root").equals(id) && !s.query.isEmpty())s.answer=true;
         for(int i=0;i<node.getChildCount();i++){AccessibilityNodeInfo child=node.getChild(i);if(child!=null)try{scan(child,s,depth+1);}finally{child.recycle();}}
     }
-    public void onInterrupt(){main.removeCallbacksAndMessages(null);candidate="";}
-    public boolean onUnbind(Intent i){enabled=false;main.removeCallbacksAndMessages(null);return super.onUnbind(i);}
+    public void onInterrupt(){main.removeCallbacks(commit);candidate="";}
+    public boolean onUnbind(Intent i){enabled=false;main.removeCallbacks(commit);return super.onUnbind(i);}
 }

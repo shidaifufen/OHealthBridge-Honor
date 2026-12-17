@@ -25,8 +25,10 @@ public final class RelayService extends Service {
   try{
    Pairing pair=Pairing.load(this);if(pair.role.equals("watch"))WatchHaptics.start(this);if(!active)return;
    BluetoothAdapter bt=BluetoothAdapter.getDefaultAdapter();if(bt==null||!bt.isEnabled())throw new IOException("bluetooth disabled");
-   server=bt.listenUsingRfcommWithServiceRecord("OHealth Watch Voice",Wire.UUID);RelayTrace.mark(this,"listener","ready");Log.i("WatchVoiceRelay","secure Bluetooth listener ready");
-   while(running){BluetoothSocket socket=server.accept();if(!pair.peer.equals(socket.getRemoteDevice().getAddress())||socket.getRemoteDevice().getBondState()!=BluetoothDevice.BOND_BONDED){socket.close();continue;}RequestWake awake=new RequestWake(this,"phone");RelayTrace.mark(this,"phone","accepted");try{clients.execute(()->{try(RequestWake hold=awake){handle(socket,pair);}});}catch(RejectedExecutionException e){awake.close();socket.close();}}
+   boolean isPhone=pair.role.equals("phone");
+   server=bt.listenUsingRfcommWithServiceRecord(isPhone?"OHealth Phone Voice":"OHealth Watch Haptics",
+           isPhone?Wire.PHONE_UUID:Wire.UUID);RelayTrace.mark(this,"listener","ready");Log.i("WatchVoiceRelay","secure Bluetooth listener ready");
+   while(running){BluetoothSocket socket=server.accept();if(!pair.peer.equalsIgnoreCase(socket.getRemoteDevice().getAddress())||socket.getRemoteDevice().getBondState()!=BluetoothDevice.BOND_BONDED){Log.w("WatchVoiceRelay","unpaired incoming socket dropped");socket.close();continue;}RequestWake awake=new RequestWake(this,"phone");RelayTrace.mark(this,"phone","accepted");try{clients.execute(()->{try(RequestWake hold=awake){handle(socket,pair);}});}catch(RejectedExecutionException e){awake.close();socket.close();}}
   }catch(Exception e){Log.w("WatchVoiceRelay","listener stopped: "+e.getClass().getSimpleName());}
   finally{try{if(server!=null)server.close();}catch(Exception ignored){}running=false;BluetoothAdapter bt=BluetoothAdapter.getDefaultAdapter();if(active&&bt!=null&&bt.isEnabled())try{timeouts.schedule(this::startListener,5,TimeUnit.SECONDS);}catch(RejectedExecutionException ignored){}}
  }

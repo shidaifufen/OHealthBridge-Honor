@@ -1,115 +1,147 @@
 package dev.ohealth.watchlocal;
 
-/**
- * Recognizes two deliberate lateral shakes of the wrist — a quick translation
- * left-right-left-right (or right-left-right-left) in the watch plane.
- *
- * <p>Feeding samples of the linear-acceleration sensor (gravity removed) is enough;
- * the wrist turn detection only needs x/y/z lateral components. Timing windows are
- * deliberately generous so a real arm-coupled shake (slower than a bench sine burst)
- * still completes: bursts may last up to 700 ms, gaps up to 900 ms, whole sequence
- * up to 3.5 s. A sub-40 ms lateral blip is treated as noise and ignored instead of
- * discarding the whole sequence.
- */
+/** Detects four alternating lateral bursts along the first burst's dominant axis. */
 final class WristTurnDetector {
-    /** Optional sink for recognition-path diagnostics; null disables logging. */
     interface Report { void accept(String message); }
 
-    private static final long MAX_BURST_MS     = 700;
-    private static final long MIN_BURST_MS     = 40;
-    private static final long MAX_GAP_MS       = 900;
-    private static final long MAX_SEQUENCE_MS  = 3500;
-    private static final long COOLDOWN_MS      = 1200;
-    private static final float Z_TOLERANCE      = 1.4f;
-
-    private final float startThreshold;
-    private final float sustainThreshold;
+    private static final long MAX_BURST_MS = 700, MIN_BURST_MS = 40, COOLDOWN_MS = 1200;
+    private static final float Z_TOLERANCE = 1.4f;
+    private final float startThreshold, sustainThreshold;
+    private final long maxGap, maxSequence, cooldown;
+    private final int burstCount;
+    private final long minBurst;
     private final Report report;
-    private long previous, sequenceAt, burstAt, lastBurstEnd, blockedUntil, lastLog;
+    private long previous, sequenceAt, burstAt, lastBurstEnd, blockedUntil, longestGap;
     private int completed, axis, firstSign;
-    private boolean inBurst;
-    private float peakLateral;
+    private boolean inBurst, waitForRelease;
+    private float peak, weakest;
+    float recognizedStrength;
+    long recognizedTiming;
 
-    WristTurnDetector(float sensitivityLevel, float ignoredAngle, Report report) {
-        startThreshold = sensitivityLevel;
-        sustainThreshold = sensitivityLevel * 0.55f;
+    WristTurnDetector(float threshold, long maxGap, Report report) {
+        this(threshold, maxGap, report, false);
+    }
+
+    WristTurnDetector(float threshold, long maxGap, Report report, boolean singleCycle) {
+        startThreshold = threshold;
+        burstCount = singleCycle ? 2 : 4;
+        // No dead time between cycles: the next reversing burst can already have started.
+        cooldown = singleCycle ? 0 : COOLDOWN_MS;
+        minBurst = singleCycle ? 32 : MIN_BURST_MS;
+        sustainThreshold = threshold * .55f;
+        this.maxGap = singleCycle ? Math.min(maxGap, 520) : maxGap;
+        maxSequence = this.maxGap * (burstCount - 1) + 800;
         this.report = report;
     }
 
-    boolean update(long now, float x, float y, float z,
-                   float acceleration, float faceUp) {
+    boolean update(long now, float x, float y, float z, float unusedAcceleration, float unusedFaceUp) {
         long dt = previous == 0 ? 0 : now - previous;
         previous = now;
-        if (dt <= 0 || dt > 200 || now < blockedUntil) { reset(); return false; }
-
-        float ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
-        float lateral = Math.max(ax, ay);
-        if (lateral > peakLateral) peakLateral = lateral;
-        if (az > lateral + Z_TOLERANCE) { reset(now, "vertical lat=" + lateral + " az=" + az); return false; }
-        if (lateral > 25.0f) { reset(now, "spike lat=" + lateral); return false; }
-
-        if (sequenceAt == 0) {
-            if (lateral < startThreshold) return false;
-            axis = ax >= ay ? 0 : 1;
-            float raw = axis == 0 ? x : y;
-            firstSign = raw >= 0 ? 1 : -1;
-            sequenceAt = now;
-            inBurst = true;
-            burstAt = now;
-            debug(now, "seq start axis=" + axis + " sign=" + firstSign + " lat=" + lateral);
+        if (dt <= 0 || dt > 200 || now < blockedUntil) {
+            clear();
+            waitForRelease = false;
             return false;
         }
-        if (now - sequenceAt > MAX_SEQUENCE_MS) { reset(now, "sequence timeout peak=" + peakLateral); return false; }
-        if (!inBurst && now - lastBurstEnd > MAX_GAP_MS) { reset(now, "gap timeout completed=" + completed + " peak=" + peakLateral); return false; }
+
+        float lateral = Math.max(Math.abs(x), Math.abs(y));
+        if (waitForRelease) {
+            waitForRelease = lateral >= sustainThreshold;
+            return false;
+        }
+        if (lateral > 25f || Math.abs(z) > lateral + Z_TOLERANCE) {
+            if (inBurst && lateral > 25f) waitForRelease = true;
+            clear();
+            return false;
+        }
+
+        if (sequenceAt == 0) {
+            if (lateral >= startThreshold) {
+                axis = Math.abs(x) >= Math.abs(y) ? 0 : 1;
+                firstSign = (axis == 0 ? x : y) >= 0 ? 1 : -1;
+                sequenceAt = now;
+                weakest = Float.POSITIVE_INFINITY;
+                startBurst(now, lateral);
+            }
+            return false;
+        }
+        if (now - sequenceAt > maxSequence || (!inBurst && now - lastBurstEnd > maxGap)) {
+            clear();
+            report("gap timeout");
+            return false;
+        }
 
         float raw = axis == 0 ? x : y;
-        int expected = completed % 2 == 0 ? firstSign : -firstSign;
+        float signed = raw * (completed % 2 == 0 ? firstSign : -firstSign);
+        if (inBurst && signed >= sustainThreshold) {
+            if (now - burstAt > MAX_BURST_MS) {
+                clear();
+                waitForRelease = true;
+                report("burst overrun");
+            } else {
+                peak = Math.max(peak, signed);
+            }
+            return false;
+        }
 
         if (inBurst) {
-            if (lateral >= sustainThreshold) {
-                if (now - burstAt > MAX_BURST_MS) { reset(now, "burst overrun lat=" + lateral); return false; }
-            } else {
-                long dur = now - burstAt;
-                if (dur < MIN_BURST_MS) return false;
-                completed++;
-                lastBurstEnd = now;
-                inBurst = false;
-                debug(now, "burst " + completed + " dur=" + dur + " peak=" + peakLateral);
-                peakLateral = 0;
-                if (completed == 4) {
-                    reset();
-                    blockedUntil = now + COOLDOWN_MS;
-                    debug(now, "recognized");
-                    return true;
-                }
+            inBurst = false;
+            long duration = now - burstAt;
+            if (duration < minBurst) {
+                if (completed == 0) clear();
+                return false;
             }
-        } else if (lateral >= startThreshold) {
-            int sign = raw >= 0 ? 1 : -1;
-            if (sign != expected) { reset(now, "wrong dir lat=" + lateral + " want=" + expected); return false; }
-            inBurst = true;
-            burstAt = now;
-            peakLateral = lateral;
+            if (duration > MAX_BURST_MS) {
+                clear();
+                report("burst overrun");
+                return false;
+            }
+            weakest = Math.min(weakest, peak);
+            lastBurstEnd = now;
+            signed = -signed;
+            if (++completed == burstCount) {
+                recognizedStrength = weakest;
+                recognizedTiming = Math.max(longestGap, (now - sequenceAt - 798) / (burstCount - 1));
+                clear();
+                blockedUntil = now + cooldown;
+                if (burstCount == 2 && signed >= startThreshold) {
+                    // The third burst is in the same direction as the first.
+                    sequenceAt = now;
+                    weakest = Float.POSITIVE_INFINITY;
+                    startBurst(now, signed);
+                }
+                return true;
+            }
+        }
+
+        if (signed >= startThreshold) {
+            longestGap = Math.max(longestGap, now - lastBurstEnd);
+            startBurst(now, signed);
+        } else if (signed <= -startThreshold) {
+            clear();
+            report("wrong dir");
         }
         return false;
     }
 
-    private void reset() {
+    private void startBurst(long now, float strength) {
+        inBurst = true;
+        burstAt = now;
+        peak = strength;
+    }
+
+    void discardSequence() {
+        clear();
+        waitForRelease = false;
+    }
+
+    private void clear() {
         sequenceAt = 0;
-        inBurst = false;
         completed = 0;
-        peakLateral = 0;
+        longestGap = 0;
+        inBurst = false;
     }
 
-    private void reset(long now, String reason) {
-        reset();
-        debug(now, "reset: " + reason);
-    }
-
-    private void debug(long now, String message) {
-        if (report == null) return;
-        boolean important = message.startsWith("burst") || message.startsWith("recognized");
-        if (!important && now - lastLog < 300) return;
-        lastLog = now;
-        report.accept(message);
+    private void report(String message) {
+        if (report != null) report.accept(message);
     }
 }

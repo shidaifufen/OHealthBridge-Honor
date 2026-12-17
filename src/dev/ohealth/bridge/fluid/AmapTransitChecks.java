@@ -95,6 +95,17 @@ public final class AmapTransitChecks {
         s.end();
         s.accept(113,localLive(999,0,0,"",100,4),123100);
         check(s.confirmNavigation(123101)==null,"重新开始仍拒绝未知路径的数据");
+        AmapTransitSession restart = new AmapTransitSession();
+        restart.accept(113, localPlan(42), 1000);
+        String prior = localLive(42, 0, 0, "", 200, 0);
+        restart.accept(113, prior, 1100);
+        check(restart.confirmNavigation(1100) != null, "新路径关联成功");
+        restart.end();
+        restart.accept(113, prior, 1200);
+        check(restart.confirmNavigation(1201) == null, "重开不沿用前一次的相同原始包");
+        restart.end();
+        restart.accept(113, localLive(42, 0, 0, "", 100, 0), 121200);
+        check(restart.confirmNavigation(121201) == null, "重开不关联已过期的路线");
         check(TransitPresentation.validate("{bad") == null, "损坏展示模型拒绝");
         check(TransitPresentation.validate(new JSONObject().put("legs", new JSONArray()).put("heading", new String(new char[161])).toString()) == null, "超长展示字段拒绝");
         JSONArray many = new JSONArray(); for(int i=0;i<25;i++) many.put(new JSONObject().put("label", "路段"));
@@ -102,6 +113,19 @@ public final class AmapTransitChecks {
     }
     public static String run() throws Exception {
         count = 0;
+        JSONObject bike = new JSONObject().put("route_type", 1).put("icon", 3).put("remain_length", 97)
+                .put("first_desc", "沿尚法街").put("route_remain_dist", 566);
+        AmapSceneData directional = AmapNativeNavigation.footRide(new JSONObject().put("eventBody", bike).toString());
+        check(directional != null && directional.title.equals("97米后右转")
+                && directional.body.equals("沿尚法街") && directional.meters == 566, "骑行数字方向与当前指令距离");
+        bike.put("second_desc", "150米后右转");
+        AmapSceneData descriptive = AmapNativeNavigation.footRide(new JSONObject().put("eventBody", bike).toString());
+        check(descriptive != null && descriptive.title.equals("150米后右转")
+                && descriptive.body.equals("沿尚法街"), "骑行文字指令优先于图标和道路");
+        bike.remove("first_desc"); bike.remove("second_desc"); bike.put("icon", 0);
+        check(AmapNativeNavigation.footRide(new JSONObject().put("eventBody", bike).toString()) == null,
+                "未知数字图标不生成导航方向");
+
         AmapTransitSession s = new AmapTransitSession();
         check(s.accept(113, plan("7号线"), 0) == null, "预览路线不创建行程");
         check(s.accept(103, wrap(new JSONObject().put("planData", new JSONArray().put(stage("7号线")))), 0) == null,

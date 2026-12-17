@@ -54,7 +54,7 @@ final class WatchHaptics {
   Bundle result=new Bundle();result.putBoolean("ok",true);result.putString("message",outcome);return result;
  }
  private static String vibrate(Context c,String kind,String strength,boolean enabled){
-  if(!enabled)return "disabled";
+  if(!enabled||!c.getSharedPreferences("relay",0).getBoolean("navigation_enabled",true))return "disabled";
   NotificationManager n=c.getSystemService(NotificationManager.class);
   if(n!=null&&n.getCurrentInterruptionFilter()!=NotificationManager.INTERRUPTION_FILTER_ALL)return "dnd";
   Vibrator v=c.getSystemService(Vibrator.class);if(v==null||!v.hasVibrator())return "no_vibrator";

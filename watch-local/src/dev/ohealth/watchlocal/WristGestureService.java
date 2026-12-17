@@ -11,34 +11,146 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.ComponentName;
 import android.content.pm.PackageManager;
+import android.database.ContentObserver;
+import android.graphics.Path;
+import android.graphics.Point;
+import android.graphics.Rect;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.GradientDrawable;
+import android.hardware.display.DisplayManager;
+import android.view.Display;
+import android.view.Gravity;
+import android.view.View;
 import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.provider.Settings;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 
-/** Performs only the action the wearer selected. No access to other apps' UI content. */
+import java.util.EnumMap;
+import java.util.EnumSet;
+
+/** Routes wrist gestures to the selected action in the current accessible window. */
 public final class WristGestureService extends AccessibilityService {
+    static final String HANDS_FREE = "hands_free";
+    static final String SHOW_INDICATOR = "show_gesture_indicator";
     static final String ENABLED = "enabled", SENSITIVITY = "sensitivity";
     private static WristGestureService connected;
     private static boolean practice;
+    private static Runnable pinchPractice;
+
+    static boolean setPinchPractice(Runnable callback) {
+        pinchPractice = callback;
+        if (connected == null) {
+            pinchPractice = null;
+            return false;
+        }
+        connected.schedulePanelCheck();
+        return true;
+    }
     private WristMotion motion;
     private SharedPreferences prefs;
     private boolean running;
-    private String foreground = "";
+    private boolean facePaging;
+    private boolean faceNodeVisible;
+    private static final String HEALTH_CARDS = "com.heytap.wearable.healthcenter";
+    private EnumSet<Gesture> activeGestures = EnumSet.noneOf(Gesture.class);
+    private String foreground = "", foregroundActivity = "";
+    private static final long SHAKE_PAIR_MS = 820;
+    private long lastMotionActionAt;
+    private boolean swipeInProgress;
+    private int swipeGeneration;
+    private String swipeFeedback;
+    private final Runnable swipeTimeout = this::resetSwipe;
+    private WristGestureIndicator indicator;
+    private boolean nativeDownFlipGuard;
+    private java.lang.reflect.Method setNotHangWristToSleep;
+    private Object wearManager;
+    private String shakePackage = "";
+    private long shakeAt;
+    private boolean shakeOnFace;
+    private int shakeSurface;
+    private int shakeWindow;
+    private final Runnable finishShake = this::finishSingleShake;
+    private final Runnable openAppListAfterClosing = this::finishOpeningAppList;
+    private AccessibilityNodeInfo focusTarget;
+    private View focusOutline;
+    private boolean focusMode, focusScrollForward;
+    private final Runnable completeFocusScroll = () -> {
+        if (!focusMode || focusTarget != null) return;
+        java.util.List<AccessibilityNodeInfo> nodes = focusableControls(activeRoot());
+        if (nodes.isEmpty()) clearFocus();
+        else showFocus(nodes.get(focusScrollForward ? 0 : nodes.size() - 1));
+    };
     private final SharedPreferences.OnSharedPreferenceChangeListener preferenceChanged = (p, key) -> {
-        if (SENSITIVITY.equals(key) || key.startsWith("action.") || key.startsWith("target.")) {
+        if (key == null || SENSITIVITY.equals(key) || key.startsWith(WristMotion.PROFILE_PREFIX)
+                || key.startsWith("action.") || key.startsWith("target.")) {
             motion.stop();
             running = false;
         }
+        if (key == null || HANDS_FREE.equals(key) || ENABLED.equals(key)) {
+            cancelShake();
+            clearFocus();
+            facePaging = false;
+            if (motion != null) motion.stop();
+            running = false;
+        }
         refresh();
+        schedulePanelCheck();
     };
     private final BroadcastReceiver screen = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) foreground = "";
-            refresh();
-            schedulePanelCheck();
+            ui.removeCallbacks(syncActiveWindow);
+            ui.removeCallbacks(retryWake);
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                suspendForSleep();
+            } else {
+                recoverAfterWake();
+            }
         }
     };
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int displayId) {}
+        @Override public void onDisplayRemoved(int displayId) {}
+        @Override public void onDisplayChanged(int displayId) {
+            if (displayId != Display.DEFAULT_DISPLAY) return;
+            Display display = getSystemService(DisplayManager.class).getDisplay(displayId);
+            if (display == null) return;
+            if (display.getState() == Display.STATE_ON) {
+                if (!running) recoverAfterWake();
+            } else if (running || !foreground.isEmpty()) {
+                suspendForSleep();
+            }
+        }
+    };
+
+    private void suspendForSleep() {
+        ui.removeCallbacks(retryWake);
+        resetSwipe();
+        clearFocus();
+        faceNodeVisible = false;
+        foreground = foregroundActivity = "";
+        panelVisible = controlsVisible = shortcutsVisible = appListVisible = false;
+        overlay = WristGestureRules.Overlay.NONE;
+        overlayRoot = null;
+        overlayWindow = -1;
+        facePaging = false;
+        cancelSmartTransition();
+        indicator.clear();
+        ui.removeCallbacks(openAppListAfterClosing);
+        cancelShake();
+        ui.removeCallbacks(panelCheck);
+        ui.removeCallbacks(panelRecheck);
+        ui.removeCallbacks(reapplyPinch);
+        checkQueued = false;
+        customPinch = false;
+        if (running) android.util.Log.i("WatchWristGesture", "motion suspended for sleep");
+        motion.stop();
+        running = false;
+    }
 
     static boolean ready() { return connected != null; }
 
@@ -48,104 +160,195 @@ public final class WristGestureService extends AccessibilityService {
 
     static void setPractice(boolean active) {
         practice = active;
-        if (connected != null) connected.refresh();
+        if (connected != null) {
+            if (active) {
+                connected.cancelShake();
+                connected.clearFocus();
+            }
+            connected.refresh();
+            connected.schedulePanelCheck();
+        }
     }
 
     @Override protected void onServiceConnected() {
-        if (prefs != null) return;
+        if (prefs != null) {
+            recoverAfterWake();
+            return;
+        }
         prefs = getSharedPreferences(WristMotion.PREFS, MODE_PRIVATE);
-        motion = new WristMotion(this, this::onGesture);
+        motion = new WristMotion(this, this::onGesture, null, this::setDownFlipSleepGuard);
+        indicator = new WristGestureIndicator(this, ui);
         IntentFilter states = new IntentFilter(Intent.ACTION_SCREEN_ON);
         states.addAction(Intent.ACTION_SCREEN_OFF);
         states.addAction(Intent.ACTION_USER_PRESENT);
         registerReceiver(screen, states);
+        getSystemService(DisplayManager.class).registerDisplayListener(displayListener, ui);
         prefs.registerOnSharedPreferenceChangeListener(preferenceChanged);
+        getContentResolver().registerContentObserver(Settings.System.getUriFor(FLUID_SHOW_SETTING),
+                false, fluidObserver);
         connected = this;
-        refresh();
+        ui.post(syncActiveWindow);
     }
 
     private boolean interactive() {
         PowerManager power = getSystemService(PowerManager.class);
         KeyguardManager keyguard = getSystemService(KeyguardManager.class);
-        return power.isInteractive() && !keyguard.isKeyguardLocked();
+        Display display = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+        return display != null && display.getState() == Display.STATE_ON
+                && power.isInteractive() && !keyguard.isKeyguardLocked();
     }
 
     private void refresh() {
-        boolean base = prefs.getBoolean(ENABLED, false) && !practice && interactive();
-        boolean shouldRun = false;
-        if (base) {
-            String rule = currentRule();
-            // Any gesture with a non-NONE action is enough reason to keep the sensor running.
-            for (String suffix : new String[]{
-                    WristGestureRules.GESTURE_SHAKE,
-                    WristGestureRules.GESTURE_FLICK,
-                    WristGestureRules.GESTURE_FLIP}) {
-                int act = action(rule, suffix);
-                if (act == WristGestureRules.INHERIT) act = action(WristGestureRules.location(foreground), suffix);
-                if (act != WristGestureRules.NONE
-                        && !(act == WristGestureRules.OPEN_APP && target(rule, suffix).isEmpty())) {
-                    shouldRun = true;
-                    break;
+        EnumSet<Gesture> next = EnumSet.noneOf(Gesture.class);
+        if (prefs.getBoolean(ENABLED, false) && handsFree() && interactive()) startPinch();
+        if (prefs.getBoolean(ENABLED, false) && !practice && interactive()) {
+            for (Gesture gesture : Gesture.values()) {
+                if (gesture == Gesture.PINCH) continue;
+                String suffix = WristGestureRules.suffix(gesture);
+                String rule = currentRule(gesture);
+                int action = boundAction(gesture, rule, suffix);
+                if (action != WristGestureRules.NONE
+                        && (action != WristGestureRules.OPEN_APP || !target(rule, suffix).isEmpty())) {
+                    next.add(gesture);
                 }
             }
         }
-        if (shouldRun == running) return;
-        if (!shouldRun) {
-            motion.stop();
-            android.util.Log.i("WatchWristGesture", "listening stopped");
+        if (running && next.equals(activeGestures)) return;
+        activeGestures = next;
+        if (next.isEmpty()) {
+            if (running) motion.stop();
             running = false;
-        } else {
-            running = motion.start(prefs.getInt(SENSITIVITY, 1));
-            if (running) android.util.Log.i("WatchWristGesture", "listening " + WristGestureRules.location(foreground));
+            return;
         }
+        EnumMap<Gesture, WristGestureProfile> profiles = new EnumMap<>(Gesture.class);
+        for (Gesture gesture : next) profiles.put(gesture, WristMotion.profile(prefs, gesture));
+        running = motion.start(profiles, false, handsFree()
+                || boundAction(Gesture.DOUBLE_SHAKE, currentRule(Gesture.DOUBLE_SHAKE),
+                        WristGestureRules.GESTURE_SHAKE) == WristGestureRules.BACK_OR_HOME);
+        android.util.Log.i("WatchWristGesture", "motion listening=" + running + " gestures=" + next);
     }
 
-    private String currentRule() {
-        String location = WristGestureRules.location(foreground);
-        if (WristGestureRules.APPS.equals(location)) {
-            String override = WristGestureRules.APP_PREFIX + foreground;
-            if (action(override) != WristGestureRules.INHERIT) return override;
-        }
-        return location;
+    private String currentRule(Gesture gesture) {
+        String location = overlay != WristGestureRules.Overlay.NONE ? overlay.location()
+                : panelVisible ? WristGestureRules.NOTIFICATIONS
+                : controlsVisible ? WristGestureRules.SYSTEM_UI
+                : WristGestureRules.location(foreground);
+        return WristGestureRules.effectiveRule(location, foreground,
+                rule -> action(rule, WristGestureRules.suffix(gesture)));
     }
 
-    private int action(String rule) {
-        return action(rule, WristGestureRules.GESTURE_SHAKE);
+    private boolean handsFree() { return prefs != null && prefs.getBoolean(HANDS_FREE, false); }
+
+    private int boundAction(Gesture gesture, String rule, String suffix) {
+        return handsFree() ? WristGestureRules.handsFreeAction(gesture, focusMode) : action(rule, suffix);
     }
 
-    private int action(String rule, String gestureSuffix) {
-        if (rule.isEmpty()) return WristGestureRules.NONE;
-        int stored = prefs.getInt(WristGestureRules.actionKey(rule, gestureSuffix),
-                gestureSuffix.isEmpty() ? WristGestureRules.defaultAction(rule) : WristGestureRules.NONE);
-        // INHERIT only makes sense for GESTURE_SHAKE per-app rules; for other gestures treat as NONE.
-        if (stored == WristGestureRules.INHERIT && !gestureSuffix.isEmpty()) return WristGestureRules.NONE;
-        return stored;
+    private int action(String rule, String suffix) {
+        if (rule.isEmpty()) return WristGestureRules.INHERIT;
+        return configuredAction(prefs, rule, suffix);
     }
 
-    private String target(String rule) { return target(rule, WristGestureRules.GESTURE_SHAKE); }
+    static int configuredAction(SharedPreferences prefs, String rule, String suffix) {
+        return WristGestureRules.configuredAction(rule, suffix, key -> {
+            int defaultValue = WristGestureRules.NOTIFICATIONS.equals(key) && WristGestureRules.GESTURE_PINCH.equals(suffix)
+                    ? WristGestureRules.notificationPinchDefault(prefs.getBoolean(WristGestureRules.LEGACY_PINCH_PAGE, true))
+                    : WristGestureRules.UNSET;
+            return prefs.getInt(WristGestureRules.actionKey(key, suffix), defaultValue);
+        });
+    }
+
     private String target(String rule, String suffix) {
         return prefs.getString(WristGestureRules.targetKey(rule, suffix), "");
     }
 
-    private void onGesture(Gesture gesture) {
-        if (!running || !interactive()) return;
-        String rule = currentRule();
-        String suffix = gestureSuffix(gesture);
-        int act = action(rule, suffix);
-        if (act == WristGestureRules.INHERIT) {
-            act = action(WristGestureRules.location(foreground), suffix);
+    private void setDownFlipSleepGuard(boolean active) {
+        if (nativeDownFlipGuard == active) return;
+        try {
+            if (wearManager == null || setNotHangWristToSleep == null) {
+                Class<?> managerType = Class.forName("android.os.WearManager");
+                wearManager = getSystemService("wear.manager");
+                if (wearManager == null) throw new IllegalStateException("WearManager unavailable");
+                setNotHangWristToSleep = managerType.getMethod("setNotHangWristToSleep", boolean.class);
+            }
+            setNotHangWristToSleep.invoke(wearManager, active);
+            nativeDownFlipGuard = active;
+            android.util.Log.i("WatchWristGesture", "native down-flip sleep guard=" + active);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            android.util.Log.w("WatchWristGesture", "native down-flip sleep guard unavailable", error);
         }
-        if (act == WristGestureRules.NONE) return;
-        android.util.Log.i("WatchWristGesture", "gesture=" + gesture + " act=" + act);
-        if (applyAction(act, target(rule, suffix))) vibrate(this);
     }
 
-    private static String gestureSuffix(Gesture g) {
-        switch (g) {
-            case FLICK_DOWN: return WristGestureRules.GESTURE_FLICK;
-            case FLIP:       return WristGestureRules.GESTURE_FLIP;
-            default:         return WristGestureRules.GESTURE_SHAKE;
+    private void onGesture(Gesture gesture) {
+        if (!running || practice || !interactive() || swipeInProgress) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        boolean waitingForSecondShake = gesture == Gesture.DOUBLE_SHAKE && !shakePackage.isEmpty();
+        if (!waitingForSecondShake && lastMotionActionAt != 0 && now - lastMotionActionAt < 350) {
+            android.util.Log.d("WatchWristGesture", "overlapping motion ignored: " + gesture);
+            return;
         }
+        updateGesturePage();
+        int action = boundAction(gesture, currentRule(gesture), WristGestureRules.suffix(gesture));
+        if (action != WristGestureRules.NONE
+                && (smartStage == SmartStage.WAIT_NATIVE
+                    || smartStage == SmartStage.OPEN_FLUID && onWatchFace())) cancelSmartTransition();
+        if (smartStage != SmartStage.IDLE) return;
+        ui.removeCallbacks(openAppListAfterClosing);
+        boolean handled = dispatchBoundGesture(gesture);
+        if (handled) lastMotionActionAt = now;
+        android.util.Log.i("WatchWristGesture", "gesture=" + gesture + " action=" + action
+                + " handled=" + handled + " surface=" + launcherSurface() + " overlay=" + overlay
+                + " watchFace=" + onWatchFace() + " handsFree=" + handsFree());
+        refresh();
+    }
+
+    private boolean dispatchBoundGesture(Gesture gesture) {
+        String rule = currentRule(gesture);
+        String suffix = WristGestureRules.suffix(gesture);
+        int action = boundAction(gesture, rule, suffix);
+        if (action == WristGestureRules.BACK_OR_HOME) {
+            queueShake();
+            return false;
+        }
+        // A recognized flip wins over a pending return from movements during the same motion.
+        if (action != WristGestureRules.NONE && (gesture.isFlip()
+                || (gesture == Gesture.FLICK_DOWN && android.os.SystemClock.uptimeMillis() - shakeAt < 180))) {
+            cancelShake();
+        }
+        if (action == WristGestureRules.NONE) return false;
+        boolean selectingFaceAxis = action == WristGestureRules.ENTER_FOCUS && handsFree() && onWatchFace();
+        String label = WristGestureRules.actionLabel(rule, action);
+        if (action == WristGestureRules.ENTER_FOCUS && handsFree() && focusMode) label = "退出焦点";
+        if (gesture.isFlip() && handsFree() && onWatchFace() && !facePaging)
+            label = gesture == Gesture.FLIP ? "通知中心" : "控制中心";
+        if (applyAction(action, target(rule, suffix))) {
+            android.util.Log.i("WatchWristGesture", "gesture=" + gesture + " action=" + action);
+            if (!confirmingNotificationBack()) {
+                vibrate(this);
+                if (!selectingFaceAxis) {
+                    if (swipeInProgress) swipeFeedback = label;
+                    else showFeedback(label, true);
+                }
+            }
+            return true;
+        }
+        switch (action) {
+            case WristGestureRules.NEXT:
+            case WristGestureRules.PREV:
+                showFeedback(focusMode ? "已到边界" : "当前方向无可翻页", false);
+                break;
+            case WristGestureRules.CONFIRM:
+                showFeedback("当前选项不可确认", false);
+                break;
+            case WristGestureRules.ENTER_FOCUS:
+                showFeedback("当前页面无可选项", false);
+                break;
+            default: break;
+        }
+        return false;
+    }
+
+    private void showFeedback(String text, boolean accepted) {
+        if (interactive() && prefs.getBoolean(SHOW_INDICATOR, true)) indicator.show(text, accepted);
     }
 
     static void vibrate(Context context) {
@@ -156,13 +359,26 @@ public final class WristGestureService extends AccessibilityService {
 
     private boolean applyAction(int action, String target) {
         switch (action) {
-            case WristGestureRules.BACK:        return performGlobalAction(GLOBAL_ACTION_BACK);
-            case WristGestureRules.HOME:        return performGlobalAction(GLOBAL_ACTION_HOME);
-            case WristGestureRules.SCROLL_DOWN: return performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
+            case WristGestureRules.BACK:
+                clearFocus();
+                return goBack();
+            case WristGestureRules.ENTER_FOCUS:
+                if (handsFree() && onWatchFace()) return toggleFaceDirection();
+                if (handsFree() && focusMode) {
+                    clearFocus();
+                    return true;
+                }
+                return enterFocus();
+            case WristGestureRules.HOME:
+                clearFocus();
+                return performGlobalAction(GLOBAL_ACTION_HOME);
+            case WristGestureRules.SCROLL_DOWN: return swipeDown();
+            case WristGestureRules.SWIPE_UP_NOTIFICATIONS:
+                return swipeWatchEdge(true);
             case WristGestureRules.RECENT:      return performGlobalAction(GLOBAL_ACTION_RECENTS);
             case WristGestureRules.SCREENSHOT:  return performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT);
-            case WristGestureRules.NEXT:        return scrollFocused(true);
-            case WristGestureRules.PREV:        return scrollFocused(false);
+            case WristGestureRules.NEXT:        return focusMode ? moveFocus(true) : scrollFocused(true);
+            case WristGestureRules.PREV:        return focusMode ? moveFocus(false) : scrollFocused(false);
             case WristGestureRules.CONFIRM:     return clickFocused();
             case WristGestureRules.OPEN_APP:
                 Intent selected = target.isEmpty() ? null
@@ -176,37 +392,526 @@ public final class WristGestureService extends AccessibilityService {
         }
     }
 
-    /** Scroll the currently focused or first scrollable node forward/backward. */
-    private boolean scrollFocused(boolean forward) {
-        android.view.accessibility.AccessibilityNodeInfo root;
-        try { root = getRootInActiveWindow(); } catch (RuntimeException e) { return false; }
-        if (root == null) return false;
-        int action = forward
-                ? android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                : android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
-        android.view.accessibility.AccessibilityNodeInfo focused = root.findFocus(
-                android.view.accessibility.AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
-        if (focused != null && focused.isScrollable()) return focused.performAction(action);
-        android.view.accessibility.AccessibilityNodeInfo scrollable = scrollable(root, 0);
-        return scrollable != null && scrollable.performAction(action);
+    private boolean swipeDown() {
+        if (overlay != WristGestureRules.Overlay.NONE) return pageOverlay(false);
+        switch (WristGestureRules.downRoute(onWatchFace(), panelVisible, controlsVisible)) {
+            case OPEN_CONTROLS: return swipeWatchEdge(false);
+            case SCROLL_NOTIFICATIONS: return pageNotifications(false);
+            case SCROLL_CONTROLS:
+                return scrollContent(visibleNode(activeRoot(), CONTROLS_ID), false, false);
+            default: return swipe(.50f, .30f, .50f, .70f, "swipe down");
+        }
     }
 
-    /** Click the currently accessibility-focused node, or the first clickable node. */
-    private boolean clickFocused() {
-        android.view.accessibility.AccessibilityNodeInfo root;
-        try { root = getRootInActiveWindow(); } catch (RuntimeException e) { return false; }
+    private boolean onWatchFace() {
+        if (!LAUNCHER.equals(foreground) || overlay != WristGestureRules.Overlay.NONE) return false;
+        return WristGestureRules.realWatchFace(
+                faceNodeVisible ? 1 : Settings.System.getInt(getContentResolver(), "watch_face_flag", 0),
+                panelVisible, controlsVisible, shortcutsVisible || appListVisible);
+    }
+
+    private boolean goBack() {
+        switch (overlay) {
+            case FLUID:
+                return closeFluid(false);
+            case MESSAGE:
+                return swipe(.17f, .50f, .84f, .50f, "close " + overlay);
+            case MESSAGE_BANNER:
+                return swipePage(overlayRoot, true, false);
+            default: break;
+        }
+        if (shortcutsVisible && appListVisible) return openLauncherSurface(false);
+        if (isFaceCard() && handsFree()) {
+            facePaging = false;
+            return openLauncherSurface(false);
+        }
+        if (onWatchFace() && handsFree()) {
+            facePaging = false;
+            return openLauncherSurface(false);
+        }
+        switch (WristGestureRules.backRoute(foreground, controlsVisible, panelVisible, shortcutsVisible)) {
+            case CLOSE_CONTROL:
+                return swipe(.50f, .97f, .50f, .30f, "close control center");
+            case CLOSE_NOTIFICATIONS:
+                return closeNotificationPanel();
+            case CLOSE_SHORTCUTS:
+                facePaging = false;
+                return openLauncherSurface(false);
+            case SIDE_EDGE:
+                return swipe(.03f, .50f, .67f, .50f, "settings back")
+                        || performGlobalAction(GLOBAL_ACTION_BACK);
+            default:
+                if (LAUNCHER.equals(foreground) && visibleNode(activeRoot(), APP_LIST_ID) != null
+                        && openLauncherSurface(false)) return true;
+                return performGlobalAction(GLOBAL_ACTION_BACK);
+        }
+    }
+
+    private boolean swipeWatchEdge(boolean upward) {
+        if (!onWatchFace()) return false;
+        return swipe(.50f, upward ? .97f : .03f, .50f, upward ? .30f : .70f,
+                upward ? "open notifications" : "open control center");
+    }
+
+    private boolean swipe(float x0, float y0, float x1, float y1, String action) {
+        WindowManager windows = getSystemService(WindowManager.class);
+        if (windows == null) return false;
+        Point size = new Point();
+        windows.getDefaultDisplay().getRealSize(size);
+        if (size.x <= 0 || size.y <= 0) return false;
+        return dispatchSwipe(size.x * x0, size.y * y0, size.x * x1, size.y * y1, action);
+    }
+
+    private boolean dispatchSwipe(float x0, float y0, float x1, float y1, String action) {
+        Path path = new Path();
+        path.moveTo(x0, y0);
+        path.lineTo(x1, y1);
+        return dispatchStroke(path, 280, action);
+    }
+
+    private void resetSwipe() {
+        ui.removeCallbacks(swipeTimeout);
+        swipeGeneration++;
+        swipeInProgress = false;
+        swipeFeedback = null;
+    }
+
+    private boolean dispatchStroke(Path path, long duration, String action) {
+        if (swipeInProgress) return false;
+        int generation = ++swipeGeneration;
+        GestureDescription gesture = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, duration)).build();
+        swipeInProgress = dispatchGesture(gesture, new GestureResultCallback() {
+            @Override public void onCompleted(GestureDescription completed) {
+                if (generation != swipeGeneration) return;
+                ui.removeCallbacks(swipeTimeout);
+                swipeInProgress = false;
+                android.util.Log.i("WatchWristGesture", action + (duration == 280 ? " swipe sent" : " tap sent"));
+                if (swipeFeedback != null) showFeedback(swipeFeedback, true);
+                swipeFeedback = null;
+                ui.removeCallbacks(panelCheck);
+                checkPanel();
+            }
+
+            @Override public void onCancelled(GestureDescription cancelled) {
+                if (generation != swipeGeneration) return;
+                ui.removeCallbacks(swipeTimeout);
+                swipeInProgress = false;
+                android.util.Log.d("WatchWristGesture", action + " swipe cancelled");
+                if (swipeFeedback != null) showFeedback("滑动已取消", false);
+                swipeFeedback = null;
+                schedulePanelCheck();
+            }
+        }, ui);
+        if (swipeInProgress) ui.postDelayed(swipeTimeout, duration + 600);
+        return swipeInProgress;
+    }
+
+    private boolean openLauncherSurface(boolean appList) {
+        Intent intent = launcherIntent();
+        if (appList) {
+            intent.putExtra("extra_show_applist", true);
+        } else {
+            intent.putExtra("extra_show_watch", true);
+        }
+        try {
+            startActivity(intent);
+            android.util.Log.i("WatchWristGesture", appList ? "requested app list" : "requested watch face");
+            return true;
+        } catch (ActivityNotFoundException | SecurityException error) {
+            android.util.Log.w("WatchWristGesture", "launcher entry unavailable", error);
+            return false;
+        }
+    }
+
+    private Intent launcherIntent() {
+        return new Intent(Intent.ACTION_MAIN).setClassName(LAUNCHER, LAUNCHER + ".Launcher")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    }
+
+    private boolean isFaceCard() {
+        return overlay == WristGestureRules.Overlay.NONE
+                && (shortcutsVisible || HEALTH_CARDS.equals(foreground)
+                    || LAUNCHER.equals(foreground) && facePaging && !onWatchFace()
+                        && !controlsVisible && !panelVisible && !appListVisible);
+    }
+
+    private void queueShake() {
+        if (foreground.isEmpty()) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (panelVisible && overlay == WristGestureRules.Overlay.NONE) {
+            cancelShake();
+            clearFocus();
+            if (closeNotificationPanel()) lastMotionActionAt = now;
+            return;
+        }
+        if (WristGestureRules.appListBack(appListVisible, overlay)) {
+            cancelShake();
+            clearFocus();
+            if (openLauncherSurface(false)) {
+                lastMotionActionAt = now;
+                vibrate(this);
+                showFeedback("表盘", true);
+            }
+            return;
+        }
+        boolean sameSurface = shakePackage.equals(foreground) && shakeSurface == launcherSurface()
+                && shakeWindow == overlayWindow && shakeOnFace == onWatchFace();
+        if (sameSurface && WristGestureRules.shakeRebound(now - shakeAt)) {
+            android.util.Log.d("WatchWristGesture", "lateral rebound ignored");
+            return;
+        }
+        if (sameSurface && WristGestureRules.continuesShake(shakePackage, foreground, now - shakeAt, SHAKE_PAIR_MS)) {
+            cancelShake();
+            clearFocus();
+            boolean opened = openAppList();
+            if (opened) {
+                lastMotionActionAt = now;
+                vibrate(this);
+            }
+            android.util.Log.i("WatchWristGesture", "double lateral shake appList=" + opened);
+            return;
+        }
+        cancelShake();
+        shakePackage = foreground;
+        shakeSurface = launcherSurface();
+        shakeWindow = overlayWindow;
+        shakeOnFace = onWatchFace();
+        shakeAt = now;
+        ui.postDelayed(finishShake, SHAKE_PAIR_MS);
+        android.util.Log.d("WatchWristGesture", "lateral shake queued on " + shakePackage
+                + " surface=" + shakeSurface);
+    }
+
+    private void finishSingleShake() {
+        if (!interactive() || practice || swipeInProgress || !motion.permitsPinch()) {
+            cancelShake();
+            return;
+        }
+        AccessibilityNodeInfo root = activeRoot();
+        boolean samePage = root != null && root.getPackageName() != null
+                && shakePackage.contentEquals(root.getPackageName())
+                && shakePackage.equals(foreground);
+        updateLauncherSurface();
+        samePage &= shakeSurface == launcherSurface() && shakeWindow == overlayWindow && shakeOnFace == onWatchFace();
+        if (samePage && motion.flipInProgress()
+                && android.os.SystemClock.uptimeMillis() - shakeAt < SHAKE_PAIR_MS + 500) {
+            ui.postDelayed(finishShake, 100);
+            return;
+        }
+        cancelShake();
+        if (!samePage) {
+            android.util.Log.d("WatchWristGesture", "lateral shake dropped after page change");
+            return;
+        }
+        clearFocus();
+        boolean back = goBack();
+        if (back && smartStage != SmartStage.CLOSE_FLUID && !confirmingNotificationBack()) {
+            vibrate(this);
+            String label = isFaceCard() ? "表盘" : "返回";
+            if (swipeInProgress) swipeFeedback = label;
+            else showFeedback(label, true);
+        }
+        android.util.Log.i("WatchWristGesture", "single lateral shake back=" + back);
+    }
+
+    private boolean openAppList() {
+        if (appListVisible && !shortcutsVisible && overlay == WristGestureRules.Overlay.NONE) return false;
+        if (handsFree() && isFaceCard()) return goBack();
+        if (overlay == WristGestureRules.Overlay.NONE && !shortcutsVisible) return requestAppList();
+        if (overlay == WristGestureRules.Overlay.FLUID) return closeFluid(false);
+        if (!goBack()) return false;
+        ui.removeCallbacks(openAppListAfterClosing);
+        ui.postDelayed(openAppListAfterClosing, 560);
+        return true;
+    }
+
+    private void finishOpeningAppList() {
+        if (!interactive() || practice || !prefs.getBoolean(ENABLED, false) || !motion.permitsPinch()) return;
+        updateLauncherSurface();
+        if (!(onWatchFace() && !appListVisible && requestAppList())) {
+            android.util.Log.w("WatchWristGesture", "app list skipped: previous page still open");
+        }
+    }
+
+    private boolean requestAppList() {
+        if (!openLauncherSurface(true)) return false;
+        startSmartTransition(SmartStage.OPEN_APPS, 950, 120);
+        return true;
+    }
+
+    private void cancelShake() {
+        ui.removeCallbacks(finishShake);
+        shakePackage = "";
+    }
+
+    private boolean enterFocus() {
+        java.util.List<AccessibilityNodeInfo> nodes = focusableControls(activeRoot());
+        if (nodes.isEmpty()) return false;
+        if (focusMode && focusTarget != null && nodes.contains(focusTarget)) return true;
+        return showFocus(nodes.get(0));
+    }
+
+    private boolean moveFocus(boolean forward) {
+        java.util.List<AccessibilityNodeInfo> nodes = focusableControls(activeRoot());
+        if (focusTarget == null) return false;
+        if (nodes.isEmpty()) {
+            clearFocus();
+            return false;
+        }
+        int index = nodes.indexOf(focusTarget);
+        int next = index < 0 ? (forward ? 0 : nodes.size() - 1) : index + (forward ? 1 : -1);
+        if (next >= 0 && next < nodes.size()) return showFocus(nodes.get(next));
+        if (!scrollFocused(forward)) return false;
+        removeFocusOutline();
+        focusTarget = null;
+        focusScrollForward = forward;
+        ui.removeCallbacks(completeFocusScroll);
+        ui.postDelayed(completeFocusScroll, 450);
+        return true;
+    }
+
+    private boolean showFocus(AccessibilityNodeInfo node) {
+        Rect bounds = bounds(node);
+        if (bounds.width() < 2 || bounds.height() < 2) return false;
+        WindowManager windows = getSystemService(WindowManager.class);
+        if (windows == null) return false;
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(bounds.width(), bounds.height(),
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.LEFT;
+        params.x = bounds.left;
+        params.y = bounds.top;
+        try {
+            if (focusOutline == null) {
+                View outline = new View(this);
+                outline.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                GradientDrawable border = new GradientDrawable();
+                border.setColor(0x1538D6FF);
+                border.setCornerRadius(9 * getResources().getDisplayMetrics().density);
+                border.setStroke(Math.max(2, (int)(3 * getResources().getDisplayMetrics().density)), 0xFF4FE0FF);
+                outline.setBackground(border);
+                windows.addView(outline, params);
+                focusOutline = outline;
+            } else {
+                windows.updateViewLayout(focusOutline, params);
+            }
+        } catch (RuntimeException error) {
+            android.util.Log.w("WatchWristGesture", "focus outline unavailable", error);
+            clearFocus();
+            return false;
+        }
+        boolean entering = !focusMode || focusTarget == null;
+        focusTarget = node;
+        focusMode = true;
+        if (entering && MUSIC.equals(foreground)) updatePinchScene();
+        return true;
+    }
+
+    private void clearFocus() {
+        boolean wasFocused = focusMode;
+        focusMode = false;
+        focusTarget = null;
+        ui.removeCallbacks(completeFocusScroll);
+        removeFocusOutline();
+        if (wasFocused && MUSIC.equals(foreground)) schedulePanelCheck();
+    }
+
+    private void removeFocusOutline() {
+        if (focusOutline == null) return;
+        WindowManager windows = getSystemService(WindowManager.class);
+        if (windows != null && focusOutline.isAttachedToWindow()) windows.removeView(focusOutline);
+        focusOutline = null;
+    }
+
+    private java.util.List<AccessibilityNodeInfo> focusableControls(AccessibilityNodeInfo root) {
+        java.util.List<AccessibilityNodeInfo> nodes = new java.util.ArrayList<>();
+        if (overlay != WristGestureRules.Overlay.NONE) root = overlayRoot;
+        else if (panelVisible) root = visibleNode(root, PANEL_ID);
+        else if (controlsVisible) root = visibleNode(root, CONTROLS_ID);
+        addFocusable(root, nodes, 0);
+        nodes.sort(java.util.Comparator.comparingInt((AccessibilityNodeInfo node) -> bounds(node).centerY())
+                .thenComparingInt(node -> bounds(node).centerX()));
+        return nodes;
+    }
+
+    private static void addFocusable(AccessibilityNodeInfo node, java.util.List<AccessibilityNodeInfo> nodes, int depth) {
+        if (node == null || depth > 15 || nodes.size() >= 80 || !node.isVisibleToUser()) return;
+        int before = nodes.size();
+        for (int i = 0; i < node.getChildCount() && nodes.size() < 80; i++) addFocusable(node.getChild(i), nodes, depth + 1);
+        if (before == nodes.size() && node.isEnabled() && node.isClickable() && !bounds(node).isEmpty()) nodes.add(node);
+    }
+
+    private static Rect bounds(AccessibilityNodeInfo node) {
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+        return bounds;
+    }
+
+    private boolean toggleFaceDirection() {
+        facePaging = !facePaging;
+        String label = facePaging ? "左右翻页" : "上下滑";
+        if (prefs.getBoolean(SHOW_INDICATOR, true)) showFeedback(label, true);
+        else android.widget.Toast.makeText(this, label, android.widget.Toast.LENGTH_SHORT).show();
+        return true;
+    }
+
+    private boolean stepPage(boolean forward) {
+        float start = forward ? .75f : .25f, end = forward ? .25f : .75f;
+        return swipe(start, .50f, end, .50f, "page " + (forward ? "next" : "previous"));
+    }
+
+    /** Scroll the currently focused or first scrollable node forward/backward. */
+    private boolean scrollFocused(boolean forward) {
+        if (overlay != WristGestureRules.Overlay.NONE) return pageOverlay(forward);
+        if (panelVisible) return pageNotifications(forward);
+        AccessibilityNodeInfo root = activeRoot();
         if (root == null) return false;
-        android.view.accessibility.AccessibilityNodeInfo focused = root.findFocus(
-                android.view.accessibility.AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
-        if (focused != null && focused.isClickable())
-            return focused.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);
+        if (controlsVisible) {
+            root = visibleNode(root, CONTROLS_ID);
+            if (root == null) return false;
+        }
+        if (handsFree() && onWatchFace()) {
+            switch (WristGestureRules.FaceNavigation.flip(facePaging, forward)) {
+                case OPEN_NOTIFICATIONS: return swipeWatchEdge(true);
+                case OPEN_CONTROLS: return swipeWatchEdge(false);
+                case PAGE_LEFT: return stepPage(true);
+                case PAGE_RIGHT: return stepPage(false);
+            }
+        }
+        if (handsFree() && facePaging && (LAUNCHER.equals(foreground) || HEALTH_CARDS.equals(foreground))
+                && !controlsVisible && !appListVisible)
+            return shortcutsVisible ? forward && stepPage(true) : stepPage(forward);
+        if (handsFree() && "com.heytap.wearable.musiccontroller.activity.MainActivity".equals(foregroundActivity))
+            return stepPage(forward);
+        return scrollContent(root, forward, !controlsVisible && handsFree());
+    }
+
+    private boolean pageOverlay(boolean forward) {
+        if (overlay == WristGestureRules.Overlay.MESSAGE_BANNER) return forward && enterFocus();
+        if (overlay == WristGestureRules.Overlay.FLUID) {
+            int direction = (forward ? AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT
+                    : AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT).getId();
+            AccessibilityNodeInfo pager = scrollTarget(overlayRoot, direction, 0);
+            if (pager != null) return swipePage(pager, true, forward) || pager.performAction(direction);
+            // A blind horizontal swipe on the firmware's FluidDetailsView reveals its delete control.
+            AccessibilityNodeInfo list = scrollable(overlayRoot, 0);
+            return list == null ? forward && enterFocus() : scrollContent(list, forward, false);
+        }
+        AccessibilityNodeInfo list = scrollable(overlayRoot, 0);
+        if (list != null) return scrollContent(list, forward, false);
+        return swipePage(overlayRoot, false, forward);
+    }
+
+    private boolean scrollContent(AccessibilityNodeInfo root, boolean forward, boolean allowHorizontal) {
+        if (root == null) return false;
+        if (allowHorizontal) {
+            AccessibilityNodeInfo horizontal = scrollTarget(root, forward
+                    ? AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.getId()
+                    : AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.getId(), 0);
+            if (horizontal != null) return swipePage(horizontal, true, forward);
+        }
+        AccessibilityNodeInfo focused = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
+        AccessibilityNodeInfo target = focused != null && focused.isScrollable() && focused.isVisibleToUser()
+                ? focused : scrollable(root, 0);
+        if (target != null) {
+            int fallback = forward ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
+            return swipePage(target, false, forward) || target.performAction(fallback);
+        }
+        if (!allowHorizontal) return false;
+        if (appListVisible) {
+            AccessibilityNodeInfo appList = visibleNode(root, APP_LIST_ID);
+            return appList != null && swipePage(appList, false, forward);
+        }
+        // Custom surfaces may not expose a scrolling node.
+        return !LAUNCHER.contentEquals(root.getPackageName()) && swipePage(root, false, forward);
+    }
+
+    private boolean swipePage(AccessibilityNodeInfo target, boolean horizontal, boolean forward) {
+        Rect area = bounds(target);
+        WindowManager manager = getSystemService(WindowManager.class);
+        if (manager == null) return false;
+        Point size = new Point();
+        manager.getDefaultDisplay().getRealSize(size);
+        if (!area.intersect(size.x / 6, size.y / 6, size.x * 5 / 6, size.y * 5 / 6)) return false;
+        WristGestureRules.SwipeDirection direction = WristGestureRules.SwipeDirection.page(horizontal, forward);
+        float axisStart = direction.horizontal ? area.left : area.top;
+        float length = direction.horizontal ? area.width() : area.height();
+        if (length < size.x / 8f) return false;
+        float start = axisStart + length * (direction.forward ? .87f : .13f);
+        float end = axisStart + length * (direction.forward ? .13f : .87f);
+        float cx = area.exactCenterX(), cy = area.exactCenterY();
+        String label = "page swipe " + direction;
+        return direction.horizontal ? dispatchSwipe(start, cy, end, cy, label)
+                : dispatchSwipe(cx, start, cx, end, label);
+    }
+
+    private static AccessibilityNodeInfo scrollTarget(AccessibilityNodeInfo node, int action, int depth) {
+        if (node == null || depth > 10 || !node.isVisibleToUser()) return null;
+        for (AccessibilityNodeInfo.AccessibilityAction candidate : node.getActionList()) {
+            if (candidate.getId() == action) return node;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo target = scrollTarget(node.getChild(i), action, depth + 1);
+            if (target != null) return target;
+        }
+        return null;
+    }
+
+    /** Confirm the focused control, or the single visible selection on rotary-driven pages. */
+    private boolean clickFocused() {
+        AccessibilityNodeInfo root = overlayRoot != null ? overlayRoot : activeRoot();
+        if (focusMode) {
+            if (focusTarget == null) return false;
+            java.util.List<AccessibilityNodeInfo> nodes = focusableControls(root);
+            int index = nodes.indexOf(focusTarget);
+            if (index < 0 || !nodes.get(index).performAction(AccessibilityNodeInfo.ACTION_CLICK)) return false;
+            if (!MUSIC.equals(foreground)) clearFocus();
+            return true;
+        }
+        if (root == null) return false;
+        if (handsFree()) return false;
+        for (int focus : new int[]{AccessibilityNodeInfo.FOCUS_ACCESSIBILITY, AccessibilityNodeInfo.FOCUS_INPUT}) {
+            if (clickAncestor(root.findFocus(focus))) return true;
+        }
+        java.util.List<AccessibilityNodeInfo> selected = new java.util.ArrayList<>(2);
+        findSelected(root, selected, 0);
+        return selected.size() == 1 && clickAncestor(selected.get(0));
+    }
+
+    private static boolean clickAncestor(AccessibilityNodeInfo node) {
+        for (int depth = 0; node != null && depth < 5; depth++, node = node.getParent()) {
+            if (node.isVisibleToUser() && node.isEnabled() && node.isClickable())
+                return node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        }
         return false;
     }
 
-    // ---- Two-finger pinch pages the notification panel ----
-    static final String PINCH_PAGE = "pinch_page";
+    private static void findSelected(AccessibilityNodeInfo node, java.util.List<AccessibilityNodeInfo> selected, int depth) {
+        if (node == null || depth > 8 || selected.size() > 1 || !node.isVisibleToUser()) return;
+        if (node.isSelected() && node.isEnabled() && node.isClickable()) selected.add(node);
+        for (int i = 0; i < node.getChildCount() && selected.size() < 2; i++) {
+            findSelected(node.getChild(i), selected, depth + 1);
+        }
+    }
+
     private static final String LAUNCHER = "com.heytap.wearable.launcher";
+    private static final String SYSTEM_UI = "com.heytap.wearable.systemui";
+    private static final String MUSIC = "com.heytap.wearable.musiccontroller";
+    private static final String FLUID_DETAILS = LAUNCHER + ".hintstatus.fluid.FluidDetailsView";
+    private static final String FLUID_PANEL_ID = LAUNCHER + ":id/main_panel";
+    private static final String FLUID_PROGRESS_ID = LAUNCHER + ":id/node_progress";
+    private static final String FACE_ID = LAUNCHER + ":id/watch_face_layout";
+    private static final String FLUID_SHOW_SETTING = "cloud_card_show";
+    private static final String FLUID_SHORTCUT = "com.oplus.fluidcloud/com.oplus.fluidcloud.CardService";
+    private static final String MESSAGE_LIST_ID = SYSTEM_UI + ":id/rv";
+    private static final String MESSAGE_CONTENT_ID = SYSTEM_UI + ":id/layout_card";
+    private static final String MESSAGE_CARD_LIST_ID = SYSTEM_UI + ":id/recycler_view";
     private static final String PANEL_ID = LAUNCHER + ":id/notification_panel_view";
+    private static final String CONTROLS_ID = LAUNCHER + ":id/status_panel_view";
+    private static final String SHORTCUTS_ID = LAUNCHER + ":id/quick_list";
+    private static final String APP_LIST_ID = LAUNCHER + ":id/id_app_list_view_3d";
     private static final java.util.Set<String> SYSTEM_PINCH_PAGES = new java.util.HashSet<>(java.util.Arrays.asList(
             "com.heytap.wearable.dialer", "com.heytap.wearable.clock", "com.heytap.wearable.musiccontroller",
             "com.heytap.wearable.sports", "com.heytap.wearable.cameraassistant", "com.heytap.wearable.breeno",
@@ -214,11 +919,67 @@ public final class WristGestureService extends AccessibilityService {
             "com.ximalayaos.wear.common", "com.netease.cloudmusic.watch", "com.kugou.android.watch.lite",
             "com.renben.watch", "com.eusoft.ting.en.wear", "com.allsaints.wearmusic"));
     private final McuPinch pinch = new McuPinch();
-    private boolean pinchReady, panelOpen, checkQueued;
+    private boolean pinchReady, customPinch, panelVisible, controlsVisible, shortcutsVisible, appListVisible, checkQueued;
+    private WristGestureRules.Overlay overlay = WristGestureRules.Overlay.NONE;
+    private AccessibilityNodeInfo overlayRoot;
+    private int overlayWindow = -1;
+    private boolean fluidVisited;
+    private enum SmartStage {
+        IDLE, WAIT_NATIVE, OPEN_FLUID, OPEN_MUSIC, CLOSE_FLUID, RETURN_TO_FLUID, OPEN_APPS,
+        CLOSE_NOTIFICATION_PANEL, CLOSE_NOTIFICATION_SWIPE
+    }
+    private SmartStage smartStage = SmartStage.IDLE;
+    private long smartDeadline;
+    private boolean triedFluidHome;
+    private boolean triedFluidTap;
+    private long lastPinchAt;
+    private final Runnable advanceSmart = this::checkSmartTransition;
+    private String pinchPage = "";
     private long lastPanelCheck;
     private final Runnable panelCheck = this::checkPanel;
-    private final Runnable panelRecheck = () -> { if (panelOpen && !checkQueued) checkPanel(); };
+    private final Runnable panelRecheck = () -> { if (!checkQueued) checkPanel(); };
+    private final Runnable reapplyPinch = () -> {
+        if (customPinch && wantsCustomPinch()) pinch.scene(1);
+    };
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final ContentObserver fluidObserver = new ContentObserver(ui) {
+        @Override public void onChange(boolean selfChange) { schedulePanelCheck(); }
+    };
+
+    private final Runnable syncActiveWindow = () -> {
+        if (!interactive()) return;
+        updateGesturePage();
+        refresh();
+        updatePinchScene();
+    };
+    private int wakeRetries;
+    private final Runnable retryWake = this::recoverWakeWindow;
+
+    private void recoverAfterWake() {
+        ui.removeCallbacks(retryWake);
+        wakeRetries = 8;
+        ui.postDelayed(retryWake, 100);
+    }
+
+    private void recoverWakeWindow() {
+        PowerManager power = getSystemService(PowerManager.class);
+        if (!power.isInteractive() || practice) return;
+        if (interactive()) {
+            syncActiveWindow.run();
+            if (!prefs.getBoolean(ENABLED, false) || running && !foreground.isEmpty()
+                    && (!handsFree() || pinchReady) && (!wantsCustomPinch() || customPinch)) return;
+        }
+        if (--wakeRetries > 0) ui.postDelayed(retryWake, 220);
+    }
+
+    private void setForeground(String pkg) {
+        if (!pkg.equals(foreground)) {
+            cancelShake();
+            clearFocus();
+            foregroundActivity = "";
+        }
+        foreground = pkg;
+    }
 
     private void startPinch() {
         if (!pinchReady) pinchReady = pinch.start(this, this::onPinch);
@@ -235,33 +996,399 @@ public final class WristGestureService extends AccessibilityService {
         checkQueued = false;
         ui.removeCallbacks(panelRecheck);
         lastPanelCheck = android.os.SystemClock.uptimeMillis();
-        boolean open = prefs.getBoolean(PINCH_PAGE, true) && LAUNCHER.equals(foreground)
-                && interactive() && panelList() != null;
-        if (open) ui.postDelayed(panelRecheck, 1000);
-        if (open == panelOpen) return;
-        panelOpen = open;
-        if (open) {
-            startPinch();
-            boolean sent = pinch.scene(1);
-            ui.postDelayed(() -> { if (panelOpen) pinch.scene(1); }, 700);
-            android.util.Log.i("WatchPinchPager", "panel open, pinch scene=" + sent);
-        } else if (pinchReady) {
-            if (SYSTEM_PINCH_PAGES.contains(foreground)) return;
-            boolean face = LAUNCHER.equals(foreground) && android.provider.Settings.System.getInt(
-                    getContentResolver(), "watch_face_flag", 0) == 1;
-            pinch.scene(face ? 1 : 0);
-            android.util.Log.i("WatchPinchPager", "panel closed, restore scene=" + (face ? 1 : 0));
+        if (!interactive()) {
+            ui.removeCallbacks(reapplyPinch);
+            customPinch = false;
+            return;
+        }
+        boolean pageChanged = updateGesturePage();
+        if (!running || pageChanged) refresh();
+        if (panelVisible || controlsVisible || overlay != WristGestureRules.Overlay.NONE)
+            ui.postDelayed(panelRecheck, 1000);
+        updatePinchScene();
+    }
+
+    private boolean nativePinchOwnsPage() {
+        android.content.ContentResolver resolver = getContentResolver();
+        boolean enabled = Settings.System.getInt(resolver, "heytap_gesture_enable", 0) == 1;
+        if (WristGestureRules.preferLocalPinch(handsFree(),
+                panelVisible || "com.oplus.fluidcloud".equals(foreground), overlay,
+                MUSIC.equals(foreground), focusMode)
+                || handsFree() && MUSIC.equals(foreground) && fluidVisited) {
+            return false;
+        }
+        boolean face = onWatchFace();
+        String faceTarget = Settings.System.getString(resolver, "heytap_gesture_quick_launch_component");
+        String apps = Settings.System.getString(resolver, "heytap_gesture_enable_app_list");
+        boolean appConfigured = !LAUNCHER.equals(foreground) && (apps == null ? SYSTEM_PINCH_PAGES.contains(foreground)
+                : java.util.Arrays.asList(apps.split(";")).contains(foreground)
+                && Settings.System.getInt(resolver, "heytap_app_gesture_enable", 1) == 1);
+        if ("com.heytap.wearable.dialer".equals(foreground))
+            appConfigured = Settings.System.getInt(resolver, "heytap_call_gesture_enable", 0) == 1;
+        if ("com.heytap.wearable.clock".equals(foreground))
+            appConfigured = Settings.System.getInt(resolver, "heytap_alarm_gesture_enable", 0) == 1;
+        if (MUSIC.equals(foreground))
+            appConfigured = Settings.System.getInt(resolver, "heytap_music_gesture_enable", 0) == 1;
+        if ("com.heytap.wearable.breeno".equals(foreground))
+            appConfigured = Settings.System.getInt(resolver, "oplus_breeno_gesture_enable", 0) == 1;
+        if ("com.oplus.fluidcloud".equals(foreground))
+            appConfigured = Settings.System.getInt(resolver, "oplus_fluid_cloud_gesture_enable", 0) == 1;
+        return WristGestureRules.nativePinchOwns(enabled, face, faceTarget != null && !faceTarget.isEmpty(), appConfigured);
+    }
+
+    private boolean wantsCustomPinch() {
+        if (pinchPracticeActive()) return true;
+        if (practice || !interactive() || foreground.isEmpty() || nativePinchOwnsPage()) return false;
+        String rule = currentRule(Gesture.PINCH);
+        String suffix = WristGestureRules.GESTURE_PINCH;
+        int action = boundAction(Gesture.PINCH, rule, suffix);
+        // Preserve the standalone notification switch's behavior across the upgrade.
+        boolean legacyNotification = !handsFree() && panelVisible && WristGestureRules.NOTIFICATIONS.equals(rule)
+                && !prefs.contains(WristGestureRules.actionKey(rule, suffix));
+        return (prefs.getBoolean(ENABLED, false) || legacyNotification) && action != WristGestureRules.NONE
+                && (action != WristGestureRules.OPEN_APP || !target(rule, suffix).isEmpty());
+    }
+
+    private boolean pinchPracticeActive() {
+        return pinchPractice != null && interactive() && getPackageName().equals(foreground);
+    }
+
+    private boolean phoneMusicPlaying() {
+        try {
+            Class<?> properties = Class.forName("android.os.SystemProperties");
+            java.lang.reflect.Method getBoolean = properties.getDeclaredMethod(
+                    "getBoolean", String.class, boolean.class);
+            getBoolean.setAccessible(true);
+            return (Boolean)getBoolean.invoke(null, "sys.oplus.musiccontroller_playing", false);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            android.util.Log.w("WatchPinchPager", "phone music state unavailable", error);
+            return false;
         }
     }
 
-    private android.view.accessibility.AccessibilityNodeInfo panelList() {
-        android.view.accessibility.AccessibilityNodeInfo root;
-        try { root = getRootInActiveWindow(); } catch (RuntimeException e) { return null; }
-        if (root == null || root.getPackageName() == null || !LAUNCHER.contentEquals(root.getPackageName())) return null;
-        for (android.view.accessibility.AccessibilityNodeInfo panel : root.findAccessibilityNodeInfosByViewId(PANEL_ID)) {
-            if (panel == null || !panel.isVisibleToUser()) continue;
-            android.view.accessibility.AccessibilityNodeInfo list = scrollable(panel, 0);
-            if (list != null) return list;
+    private boolean requestPhoneMusic() {
+        Intent music = new Intent("heytap.wearable.intent.action.music.BLUETOOTH_MUSIC")
+                .setPackage(MUSIC)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(music);
+            startSmartTransition(SmartStage.OPEN_MUSIC, 1000, 100);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException error) {
+            android.util.Log.e("WatchPinchPager", "phone music page unavailable", error);
+            return false;
+        }
+    }
+
+    private boolean requestFluid() {
+        triedFluidTap = false;
+        try {
+            if (Settings.System.getInt(getContentResolver(), "heytap_gesture_enable", 0) == 1
+                    && FLUID_SHORTCUT.equals(Settings.System.getString(getContentResolver(),
+                            "heytap_gesture_quick_launch_component"))) {
+                startActivity(launcherIntent().putExtra("singleClick", true).putExtra("requestId", 204));
+            } else {
+                AccessibilityNodeInfo indicatorNode = visibleNode(activeRoot(), LAUNCHER + ":id/indicator_view");
+                if (indicatorNode == null || !indicatorNode.isClickable()
+                        || !indicatorNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return false;
+            }
+            startSmartTransition(SmartStage.OPEN_FLUID, 720, 120);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException error) {
+            android.util.Log.w("WatchPinchPager", "native priority card unavailable", error);
+            return false;
+        }
+    }
+
+    private boolean tapFluidIndicator() {
+        boolean fluidShortcut = FLUID_SHORTCUT.equals(Settings.System.getString(getContentResolver(),
+                "heytap_gesture_quick_launch_component"));
+        if ((!fluidVisited && !fluidShortcut) || !onWatchFace() || !"OWW261".equals(android.os.Build.DEVICE)) return false;
+        AccessibilityNodeInfo indicatorNode = visibleNode(activeRoot(), LAUNCHER + ":id/indicator_view");
+        if (indicatorNode == null || !indicatorNode.isClickable()) return false;
+        Rect bounds = bounds(indicatorNode);
+        if (bounds.isEmpty()) return false;
+        // On Watch X3 the indicator owns the full face, with the current card pill at the top.
+        Path path = new Path();
+        path.moveTo(bounds.exactCenterX(), bounds.top + bounds.height() * .123f);
+        if (!dispatchStroke(path, 65, "native fluid indicator")) return false;
+        triedFluidTap = true;
+        startSmartTransition(SmartStage.OPEN_FLUID, 720, 120);
+        return true;
+    }
+
+    private boolean closeFluid(boolean switchToMusic) {
+        cancelShake();
+        triedFluidHome = false;
+        // FluidDetailsView closes when its content is pushed past the top.
+        if (!swipe(.50f, .86f, .50f, .16f, "close fluid card")) {
+            if (!openLauncherSurface(false)) return false;
+            triedFluidHome = true;
+        }
+        startSmartTransition(SmartStage.CLOSE_FLUID, 1350, 500);
+        closingFluidForMusic = switchToMusic;
+        return true;
+    }
+
+    private boolean closingFluidForMusic;
+
+    private boolean closeNotificationPanel() {
+        if (openLauncherSurface(false)) {
+            startSmartTransition(SmartStage.CLOSE_NOTIFICATION_PANEL, 480, 115);
+            return true;
+        }
+        return swipeNotificationPanelClosed();
+    }
+
+    private boolean swipeNotificationPanelClosed() {
+        if (!swipe(.50f, .25f, .50f, .92f, "close notifications")) return false;
+        startSmartTransition(SmartStage.CLOSE_NOTIFICATION_SWIPE, 950, 385);
+        return true;
+    }
+
+    private boolean confirmingNotificationBack() {
+        return smartStage == SmartStage.CLOSE_NOTIFICATION_PANEL || smartStage == SmartStage.CLOSE_NOTIFICATION_SWIPE;
+    }
+
+    private void startSmartTransition(SmartStage stage, long timeoutMs, long nextCheckMs) {
+        ui.removeCallbacks(advanceSmart);
+        smartStage = stage;
+        smartDeadline = android.os.SystemClock.uptimeMillis() + timeoutMs;
+        ui.postDelayed(advanceSmart, nextCheckMs);
+    }
+
+    private void cancelSmartTransition() {
+        smartStage = SmartStage.IDLE;
+        closingFluidForMusic = false;
+        ui.removeCallbacks(advanceSmart);
+    }
+
+    private void checkSmartTransition() {
+        if (!interactive() || practice || !prefs.getBoolean(ENABLED, false)) {
+            cancelSmartTransition();
+            return;
+        }
+        updateGesturePage();
+        boolean expired = android.os.SystemClock.uptimeMillis() >= smartDeadline;
+        switch (smartStage) {
+            case WAIT_NATIVE:
+                if (overlay == WristGestureRules.Overlay.FLUID) {
+                    finishSmart("流体云");
+                    return;
+                }
+                cancelSmartTransition();
+                if (!onWatchFace()) return;
+                if (FLUID_SHORTCUT.equals(Settings.System.getString(getContentResolver(),
+                        "heytap_gesture_quick_launch_component")) && requestFluid()) return;
+                if (phoneMusicPlaying()) requestPhoneMusic();
+                else if (facePaging) stepPage(true);
+                return;
+            case RETURN_TO_FLUID:
+                if (onWatchFace()) {
+                    if (!requestFluid()) cancelSmartTransition();
+                    return;
+                }
+                break;
+            case OPEN_FLUID:
+                if (overlay == WristGestureRules.Overlay.FLUID) {
+                    finishSmart("流体云");
+                    return;
+                }
+                if (expired) {
+                    if (!triedFluidTap && tapFluidIndicator()) return;
+                    fluidVisited = false;
+                    cancelSmartTransition();
+                    if (onWatchFace() && phoneMusicPlaying()) requestPhoneMusic();
+                    return;
+                }
+                break;
+            case CLOSE_FLUID:
+                if (overlay != WristGestureRules.Overlay.FLUID) {
+                    if (closingFluidForMusic) {
+                        if (overlay != WristGestureRules.Overlay.NONE && !expired) break;
+                        cancelSmartTransition();
+                        if (overlay == WristGestureRules.Overlay.NONE && phoneMusicPlaying()) requestPhoneMusic();
+                    } else {
+                        finishSmart("返回");
+                    }
+                    return;
+                }
+                if (!triedFluidHome && !swipeInProgress) {
+                    triedFluidHome = true;
+                    openLauncherSurface(false);
+                }
+                break;
+            case OPEN_MUSIC:
+                if (MUSIC.equals(foreground) && overlay == WristGestureRules.Overlay.NONE) {
+                    finishSmart("手机音乐");
+                    return;
+                }
+                break;
+            case OPEN_APPS:
+                if (appListVisible && !shortcutsVisible && overlay == WristGestureRules.Overlay.NONE) {
+                    finishSmart("应用列表");
+                    return;
+                }
+                break;
+            case CLOSE_NOTIFICATION_PANEL:
+            case CLOSE_NOTIFICATION_SWIPE:
+                if (onWatchFace()) {
+                    finishSmart("表盘");
+                    return;
+                }
+                if (expired && smartStage == SmartStage.CLOSE_NOTIFICATION_PANEL
+                        && panelVisible && overlay == WristGestureRules.Overlay.NONE
+                        && swipeNotificationPanelClosed()) return;
+                break;
+            default: return;
+        }
+        if (expired) {
+            android.util.Log.i("WatchPinchPager", "transition unconfirmed stage=" + smartStage + " overlay=" + overlay);
+            cancelSmartTransition();
+        } else {
+            ui.postDelayed(advanceSmart, 100);
+        }
+    }
+
+    private void finishSmart(String action) {
+        android.util.Log.i("WatchPinchPager", "transition confirmed stage=" + smartStage + " target=" + action);
+        cancelSmartTransition();
+        updatePinchScene();
+        vibrate(this);
+        showFeedback(action, true);
+    }
+
+    private void updatePinchScene() {
+        boolean desired = wantsCustomPinch();
+        String page = foreground + "|" + launcherSurface();
+        if (desired == customPinch && (!desired || page.equals(pinchPage))) return;
+        pinchPage = page;
+        ui.removeCallbacks(reapplyPinch);
+        if (desired) {
+            startPinch();
+            customPinch = pinchReady && pinch.scene(1);
+            if (customPinch) ui.postDelayed(reapplyPinch, 650);
+        } else {
+            if (customPinch && interactive() && !nativePinchOwnsPage()) pinch.scene(0);
+            customPinch = false;
+        }
+        android.util.Log.i("WatchPinchPager", "custom pinch scene=" + customPinch
+                + " notifications=" + panelVisible);
+    }
+
+    private AccessibilityNodeInfo activeRoot() {
+        try { return getRootInActiveWindow(); } catch (RuntimeException e) { return null; }
+    }
+
+    private boolean updateGesturePage() {
+        return updateGesturePage(activeRoot());
+    }
+
+    private boolean updateGesturePage(AccessibilityNodeInfo active) {
+        String previous = foreground;
+        if (active != null && active.getPackageName() != null) setForeground(active.getPackageName().toString());
+        return updateLauncherSurface(active) || !previous.equals(foreground);
+    }
+
+    private boolean updateLauncherSurface() {
+        return updateLauncherSurface(interactive() ? activeRoot() : null);
+    }
+
+    private boolean updateLauncherSurface(AccessibilityNodeInfo root) {
+        int before = launcherSurface();
+        WristGestureRules.Overlay previousOverlay = overlay;
+        int previousOverlayWindow = overlayWindow;
+        updateOverlay(root);
+        if (previousOverlay != overlay && overlay == WristGestureRules.Overlay.NONE
+                && root != null && root.getPackageName() != null) setForeground(root.getPackageName().toString());
+        if (root != null && LAUNCHER.contentEquals(root.getPackageName())) {
+            faceNodeVisible = visibleNode(root, FACE_ID) != null;
+            panelVisible = visibleNode(root, PANEL_ID) != null;
+            controlsVisible = visibleNode(root, CONTROLS_ID) != null;
+            shortcutsVisible = visibleNode(root, SHORTCUTS_ID) != null;
+            appListVisible = visibleNode(root, APP_LIST_ID) != null;
+        } else {
+            faceNodeVisible = false;
+            panelVisible = controlsVisible = shortcutsVisible = appListVisible = false;
+        }
+        if (WristGestureRules.resetFacePaging(LAUNCHER.equals(foreground) || HEALTH_CARDS.equals(foreground),
+                panelVisible, controlsVisible, appListVisible, overlay)) facePaging = false;
+        boolean changed = before != launcherSurface() || previousOverlayWindow != overlayWindow;
+        if (changed) {
+            cancelShake();
+            clearFocus();
+            android.util.Log.i("WatchWristGesture", "surface=" + launcherSurface() + " overlay=" + overlay
+                    + " window=" + overlayWindow);
+        }
+        return changed;
+    }
+
+    private void updateOverlay(AccessibilityNodeInfo active) {
+        overlay = WristGestureRules.Overlay.NONE;
+        overlayRoot = null;
+        overlayWindow = -1;
+        if (!interactive()) return;
+        for (AccessibilityWindowInfo window : getWindows()) {
+            if (window.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue;
+            boolean activeWindow = window.isActive() || window.isFocused()
+                    || active != null && window.getId() == active.getWindowId();
+            if (setOverlay(window.getRoot(), window.getTitle(), activeWindow)) return;
+            if (activeWindow) break;
+        }
+        AccessibilityWindowInfo activeWindow = active == null ? null : active.getWindow();
+        if (setOverlay(active, activeWindow == null ? null : activeWindow.getTitle(), true)) return;
+        if (active != null && LAUNCHER.contentEquals(active.getPackageName()) && expandedFluid()) {
+            overlay = WristGestureRules.Overlay.FLUID;
+            overlayWindow = active.getWindowId();
+            fluidVisited = true;
+        }
+    }
+
+    private boolean expandedFluid() {
+        return Settings.System.getInt(getContentResolver(), FLUID_SHOW_SETTING, 0) == 1;
+    }
+
+    private boolean setOverlay(AccessibilityNodeInfo root, CharSequence title, boolean active) {
+        if (root == null || root.getPackageName() == null) return false;
+        WristGestureRules.Overlay found = WristGestureRules.Overlay.NONE;
+        AccessibilityNodeInfo content = root;
+        if (SYSTEM_UI.contentEquals(root.getPackageName()) || "com.android.systemui".contentEquals(root.getPackageName())) {
+            found = WristGestureRules.Overlay.window(title == null ? "" : title.toString());
+            if (found == WristGestureRules.Overlay.NONE
+                    && (visibleNode(root, MESSAGE_LIST_ID) != null
+                        || visibleNode(root, MESSAGE_CONTENT_ID) != null
+                            && visibleNode(root, MESSAGE_CARD_LIST_ID) != null)) {
+                found = WristGestureRules.Overlay.MESSAGE;
+            }
+        } else if (LAUNCHER.contentEquals(root.getPackageName())) {
+            AccessibilityNodeInfo panel = visibleNode(root, FLUID_PANEL_ID);
+            AccessibilityNodeInfo parent = panel == null ? null : panel.getParent();
+            if (FLUID_DETAILS.contentEquals(root.getClassName())
+                    || parent != null && FLUID_DETAILS.contentEquals(parent.getClassName())
+                    || panel != null && visibleNode(root, FLUID_PROGRESS_ID) != null) {
+                content = parent != null ? parent : root;
+                found = WristGestureRules.Overlay.FLUID;
+            }
+        }
+        if (found == WristGestureRules.Overlay.NONE || (!active && !content.isVisibleToUser())) return false;
+        overlay = found;
+        overlayRoot = content;
+        overlayWindow = root.getWindowId();
+        if (found == WristGestureRules.Overlay.FLUID) fluidVisited = true;
+        return true;
+    }
+
+    private int launcherSurface() {
+        if (overlay != WristGestureRules.Overlay.NONE) return 4 + overlay.ordinal();
+        return panelVisible ? 1 : controlsVisible ? 2 : shortcutsVisible ? 3 : appListVisible ? 4 : 0;
+    }
+
+    private AccessibilityNodeInfo panelNode() { return visibleNode(activeRoot(), PANEL_ID); }
+
+    private static AccessibilityNodeInfo visibleNode(AccessibilityNodeInfo root, String id) {
+        if (root == null) return null;
+        for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByViewId(id)) {
+            if (node != null && node.isVisibleToUser()) return node;
         }
         return null;
     }
@@ -278,49 +1405,114 @@ public final class WristGestureService extends AccessibilityService {
     }
 
     private void onPinch(int result) {
-        if (!panelOpen) return;
-        android.view.accessibility.AccessibilityNodeInfo list = panelList();
-        if (list == null) { checkPanel(); return; }
-        android.graphics.Rect bounds = new android.graphics.Rect();
-        list.getBoundsInScreen(bounds);
-        if (bounds.isEmpty()) {
-            list.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
-            android.util.Log.i("WatchPinchPager", "pinch result=" + result + " swipe=fallback");
-            vibrate(this);
+        if (result != McuPinch.PINCH) return;
+        if (!interactive() || swipeInProgress || (practice && pinchPractice == null)) {
+            android.util.Log.d("WatchPinchPager", "pinch ignored: practice, active swipe or screen inactive");
             return;
         }
-        int cx = bounds.centerX();
-        int top = bounds.top + bounds.height() / 5;
-        int bottom = bounds.bottom - bounds.height() / 5;
-        android.accessibilityservice.GestureDescription.Builder builder =
-                new android.accessibilityservice.GestureDescription.Builder();
-        android.graphics.Path path = new android.graphics.Path();
-        path.moveTo(cx, bottom);
-        path.lineTo(cx, top);
-        builder.addStroke(new android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 280));
-        boolean dispatched = dispatchGesture(builder.build(), new AccessibilityService.GestureResultCallback() {
-            @Override public void onCompleted(android.accessibilityservice.GestureDescription gestureDescription) {
-                android.util.Log.i("WatchPinchPager", "pinch result=" + result + " swipe=ok");
-                vibrate(WristGestureService.this);
-            }
-            @Override public void onCancelled(android.accessibilityservice.GestureDescription gestureDescription) {
-                android.util.Log.i("WatchPinchPager", "pinch result=" + result + " swipe=cancelled");
-            }
-        }, ui);
-        if (!dispatched) {
-            list.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
-            android.util.Log.i("WatchPinchPager", "pinch result=" + result + " swipe=dispatch_failed_fallback");
-            vibrate(this);
+        AccessibilityNodeInfo root = activeRoot();
+        if (root == null || root.getPackageName() == null) {
+            android.util.Log.d("WatchPinchPager", "pinch ignored: active window unavailable");
+            return;
         }
+        boolean wasFace = onWatchFace();
+        if (updateGesturePage(root)) refresh();
+        if (pinchPracticeActive()) {
+            pinchPractice.run();
+            android.util.Log.d("WatchPinchPager", "practice pinch received");
+            return;
+        }
+        if (!motion.permitsPinch()) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (lastPinchAt != 0 && now - lastPinchAt < 330) return;
+        lastPinchAt = now;
+        cancelShake();
+        if (!practice && prefs.getBoolean(ENABLED, false) && handsFree()) {
+            if (focusMode && focusTarget != null) {
+                boolean handled = dispatchBoundGesture(Gesture.PINCH);
+                android.util.Log.d("WatchPinchPager", "focused pinch handled=" + handled);
+                return;
+            }
+            if (smartStage != SmartStage.IDLE) return;
+            boolean fluid = overlay == WristGestureRules.Overlay.FLUID;
+            boolean music = MUSIC.equals(foreground) && overlay == WristGestureRules.Overlay.NONE;
+            if (wasFace && fluid) {
+                finishSmart("流体云");
+                return;
+            }
+            switch (WristGestureRules.smartPinch(onWatchFace(), fluid, music, focusMode,
+                    fluid && phoneMusicPlaying(), fluidVisited)) {
+                case WAIT_FOR_NATIVE:
+                    android.util.Log.d("WatchPinchPager", "watch face pinch awaiting native action");
+                    startSmartTransition(SmartStage.WAIT_NATIVE, 280, 280);
+                    return;
+                case OPEN_MUSIC:
+                    closeFluid(true);
+                    return;
+                case OPEN_FLUID:
+                    if (openLauncherSurface(false)) startSmartTransition(SmartStage.RETURN_TO_FLUID, 1000, 150);
+                    return;
+                default: break;
+            }
+        }
+        if (!wantsCustomPinch()) {
+            android.util.Log.d("WatchPinchPager", "pinch ignored: "
+                    + (nativePinchOwnsPage() ? "native binding" : "no active custom binding")
+                    + " notifications=" + panelVisible);
+            return;
+        }
+        int binding = boundAction(Gesture.PINCH, currentRule(Gesture.PINCH), WristGestureRules.GESTURE_PINCH);
+        boolean handled = dispatchBoundGesture(Gesture.PINCH);
+        android.util.Log.d("WatchPinchPager", "pinch binding=" + binding
+                + " handled=" + handled + " notifications=" + panelVisible + " overlay=" + overlay);
+    }
+
+    private boolean pageNotifications(boolean forward) {
+        AccessibilityNodeInfo list = scrollable(panelNode(), 0);
+        if (list == null) return false;
+        int action = forward ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
+        // At the top, a down swipe can close the entire notification panel.
+        int direction = (forward ? AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN
+                : AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP).getId();
+        for (AccessibilityNodeInfo.AccessibilityAction available : list.getActionList()) {
+            int id = available.getId();
+            if (id == action || id == direction) return swipePage(list, false, forward) || list.performAction(id);
+        }
+        android.util.Log.d("WatchWristGesture", "notification page at boundary forward=" + forward);
+        return false;
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (prefs == null || event.getPackageName() == null) return;
-        if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            if (LAUNCHER.contentEquals(event.getPackageName()) || panelOpen) schedulePanelCheck();
+        if (prefs == null) return;
+        int typeId = event.getEventType();
+        if (typeId == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                && !LAUNCHER.contentEquals(event.getPackageName() == null ? "" : event.getPackageName())
+                && !SYSTEM_UI.contentEquals(event.getPackageName() == null ? "" : event.getPackageName())) return;
+        if (!interactive()) return;
+        if (typeId == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            schedulePanelCheck();
+            return;
+        }
+        if (event.getPackageName() == null) return;
+        if (typeId != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            boolean launcherEvent = LAUNCHER.contentEquals(event.getPackageName());
+            if (launcherEvent && interactive()
+                    && !panelVisible && panelNode() != null) {
+                setForeground(LAUNCHER);
+                checkPanel();
+            }
+            if (foreground.isEmpty()) {
+                ui.removeCallbacks(syncActiveWindow);
+                ui.post(syncActiveWindow);
+            }
+            schedulePanelCheck();
             return;
         }
         if (event.getClassName() == null) return;
+        if (SYSTEM_UI.contentEquals(event.getPackageName())) {
+            android.util.Log.d("WatchWristGesture", "system window change type=" + event.getClassName()
+                    + " id=" + event.getWindowId());
+        }
         schedulePanelCheck();
         String pkg = event.getPackageName().toString(), type = event.getClassName().toString();
         String location = WristGestureRules.location(pkg);
@@ -331,26 +1523,45 @@ public final class WristGestureService extends AccessibilityService {
             catch (PackageManager.NameNotFoundException e) { return; }
         }
         if (!pkg.equals(foreground)) {
-            foreground = pkg;
+            setForeground(pkg);
             refresh();
+            updatePinchScene();
         }
+        if (!foregroundActivity.equals(type)) clearFocus();
+        foregroundActivity = type;
     }
 
     @Override public void onInterrupt() {
+        resetSwipe();
+        cancelShake();
+        cancelSmartTransition();
+        ui.removeCallbacks(openAppListAfterClosing);
+        if (indicator != null) indicator.clear();
+        clearFocus();
         if (motion != null) motion.stop();
         running = false;
+        if (connected == this && interactive()) schedulePanelCheck();
     }
 
     @Override public void onDestroy() {
         ui.removeCallbacks(panelCheck);
         ui.removeCallbacks(panelRecheck);
-        if (panelOpen) { panelOpen = false; pinch.scene(0); }
+        ui.removeCallbacks(syncActiveWindow);
+        ui.removeCallbacks(retryWake);
+        ui.removeCallbacks(reapplyPinch);
+        cancelSmartTransition();
+        ui.removeCallbacks(openAppListAfterClosing);
+        if (customPinch && interactive() && !nativePinchOwnsPage()) pinch.scene(0);
+        pinch.stop();
         if (connected == this) connected = null;
         if (prefs != null) {
+            getSystemService(DisplayManager.class).unregisterDisplayListener(displayListener);
             prefs.unregisterOnSharedPreferenceChangeListener(preferenceChanged);
+            getContentResolver().unregisterContentObserver(fluidObserver);
             unregisterReceiver(screen);
         }
         onInterrupt();
+        ui.removeCallbacks(panelCheck);
         super.onDestroy();
     }
 }

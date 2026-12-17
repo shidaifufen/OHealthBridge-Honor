@@ -20,10 +20,12 @@ final class McuPinch {
     interface Listener { void onPinch(int result); }
 
     private static final String TAG = "WatchPinchPager";
+    static final int PINCH = 1;
     private static final int CLASS_GESTURE = 13, MSG_NOTIFY = 78, MSG_SCENE = 83;
     private final Handler main = new Handler(Looper.getMainLooper());
     private Object manager;
-    private Method send;
+    private Method send, unregister;
+    private Object callbackProxy;
 
     boolean start(Context context, Listener listener) {
         if (manager != null) return true;
@@ -41,9 +43,13 @@ final class McuPinch {
                 return null;
             });
             Method register = type.getMethod("registerListener", callback, int.class, int.class);
+            Method release = type.getMethod("unregisterListener", callback, int.class, int.class);
+            Method transport = type.getMethod("sendMessageToMcu", int.class, int.class, byte[].class);
             Object ok = register.invoke(instance, proxy, CLASS_GESTURE, MSG_NOTIFY);
             if (!Boolean.TRUE.equals(ok)) { Log.w(TAG, "registerListener refused"); return false; }
-            send = type.getMethod("sendMessageToMcu", int.class, int.class, byte[].class);
+            send = transport;
+            unregister = release;
+            callbackProxy = proxy;
             manager = instance;
             Log.i(TAG, "pinch listener ready");
             return true;
@@ -53,11 +59,29 @@ final class McuPinch {
         }
     }
 
+    void stop() {
+        if (manager == null) return;
+        try {
+            unregister.invoke(manager, callbackProxy, CLASS_GESTURE, MSG_NOTIFY);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            Log.w(TAG, "unregister failed", error);
+        } finally {
+            main.removeCallbacksAndMessages(null);
+            manager = null;
+            callbackProxy = null;
+            send = unregister = null;
+        }
+    }
+
     /** pageType 1 enables pinch detection; 0 disables it. Encodes gesture_page_change_req_t. */
     boolean scene(int pageType) {
         if (manager == null || send == null) return false;
         byte[] payload = pageType == 0 ? new byte[0] : new byte[]{0x08, (byte) pageType};
-        try { return Boolean.TRUE.equals(send.invoke(manager, CLASS_GESTURE, MSG_SCENE, payload)); }
+        try {
+            boolean sent = Boolean.TRUE.equals(send.invoke(manager, CLASS_GESTURE, MSG_SCENE, payload));
+            Log.d(TAG, "MCU scene=" + pageType + " sent=" + sent);
+            return sent;
+        }
         catch (Throwable error) { Log.w(TAG, "scene " + pageType + " failed: " + error); return false; }
     }
 
@@ -67,7 +91,10 @@ final class McuPinch {
             if (classId != CLASS_GESTURE || msgId != MSG_NOTIFY) return;
             Field values = event.getClass().getField("values");
             int result = result((byte[]) values.get(event));
-            if (result != 0) main.post(() -> listener.onPinch(result));
+            Log.d(TAG, "MCU event result=" + result);
+            if (result == PINCH) main.post(() -> {
+                if (manager != null) listener.onPinch(result);
+            });
         } catch (Throwable error) {
             Log.w(TAG, "bad gesture event: " + error);
         }
@@ -89,7 +116,7 @@ final class McuPinch {
                 int b = data[i++] & 0xff;
                 value |= (long) (b & 0x7f) << shift; shift += 7;
                 if ((b & 0x80) == 0) break;
-                if (shift > 35) return 0;
+                if (shift >= 35 || i == data.length) return 0;
             }
             if (tag == 0x08) return (int) value;
         }

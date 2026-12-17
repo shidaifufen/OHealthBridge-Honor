@@ -72,10 +72,16 @@ final class HonorTransitDisplay {
             NotificationChannel channel = new NotificationChannel(CHANNEL, "公交地铁行程", NotificationManager.IMPORTANCE_LOW);
             channel.setSound(null, null); channel.enableVibration(false); nm.createNotificationChannel(channel);
             Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
+            org.json.JSONObject model = TransitPresentation.validate(trip.transitPresentation);
+            TransitPresentation.CardText card = model == null ? null : TransitPresentation.cardText(model);
+            String title = card == null ? trip.title : card.action;
+            String summary = card == null ? trip.body : card.summary();
+            String expanded = card == null || card.timing.isEmpty() ? summary
+                    : summary.isEmpty() ? card.timing : summary + "\n" + card.timing;
             Notification.Builder b = new Notification.Builder(ctx, CHANNEL)
                     .setSmallIcon(ctx.getApplicationInfo().icon == 0 ? android.R.drawable.ic_dialog_map : ctx.getApplicationInfo().icon)
-                    .setContentTitle(trip.title).setContentText(trip.body)
-                    .setStyle(new Notification.BigTextStyle().bigText(trip.body))
+                    .setContentTitle(title).setContentText(summary.isEmpty() ? expanded : summary)
+                    .setStyle(new Notification.BigTextStyle().bigText(expanded))
                     .setCategory(Notification.CATEGORY_NAVIGATION).setOnlyAlertOnce(true)
                     .setVisibility(Notification.VISIBILITY_PRIVATE).setTimeoutAfter(AmapTransitSession.TIMEOUT);
             if (launch != null) b.setContentIntent(PendingIntent.getActivity(ctx, ID, launch,

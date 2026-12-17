@@ -28,8 +28,13 @@ javac -encoding UTF-8 -d "$TEST_CLASSES" \
  "$ROOT/watch-local/src/dev/ohealth/watchlocal/HapticPattern.java" \
  "$ROOT/watch-local/tests/dev/ohealth/watchlocal/HapticPatternTest.java"
 java -cp "$TEST_CLASSES" dev.ohealth.watchlocal.HapticPatternTest
+wrist="$ROOT/watch-local/src/dev/ohealth/watchlocal"
+wrist_tests="$ROOT/watch-local/tests/dev/ohealth/watchlocal"
 javac -encoding UTF-8 -d "$TEST_CLASSES" \
- "$ROOT/watch-local/src/dev/ohealth/watchlocal/WristTurnDetector.java" \
- "$ROOT/watch-local/src/dev/ohealth/watchlocal/WristGestureRules.java" \
- "$ROOT/watch-local/tests/dev/ohealth/watchlocal/WristTurnDetectorTest.java"
-java -cp "$TEST_CLASSES" dev.ohealth.watchlocal.WristTurnDetectorTest
+ "$wrist/Gesture.java" "$wrist/WristGestureRules.java" "$wrist/WristGestureProfile.java" \
+ "$wrist/WristTurnDetector.java" "$wrist/WristFlickDetector.java" "$wrist/WristFlipDetector.java" "$wrist/WristFlipRecording.java" "$wrist/WristMotionGate.java" \
+ "$wrist_tests/WristTurnDetectorTest.java" "$wrist_tests/WristGestureDetectorTest.java" \
+ "$wrist_tests/WristGestureProfileTest.java"
+for name in WristTurnDetectorTest WristGestureDetectorTest WristGestureProfileTest; do
+ java -cp "$TEST_CLASSES" "dev.ohealth.watchlocal.$name"
+done

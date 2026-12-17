@@ -1,5 +1,6 @@
 package dev.ohealth.watchlocal;
 
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.provider.Settings;
@@ -10,7 +11,7 @@ import android.util.Log;
  *
  * <p>Requires {@code android.permission.WRITE_SECURE_SETTINGS} to be granted
  * (via {@code adb shell pm grant} at install time — the permission is declared in the manifest
- * but is not user-grantable, so it survives reinstalls of the same-signed APK).
+ * and is retained across same-signature upgrades).
  */
 final class AccessibilityGuard {
     private static final String TAG = "WatchLocalGuard";
@@ -29,11 +30,15 @@ final class AccessibilityGuard {
             String current = Settings.Secure.getString(
                     ctx.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
             String updated = merge(current);
-            Settings.Secure.putString(ctx.getContentResolver(),
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated);
-            Settings.Secure.putInt(ctx.getContentResolver(),
-                    Settings.Secure.ACCESSIBILITY_ENABLED, 1);
-            Log.i(TAG, "accessibility services ensured: " + updated);
+            if (!updated.equals(current)) {
+                Settings.Secure.putString(ctx.getContentResolver(),
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated);
+            }
+            if (Settings.Secure.getInt(ctx.getContentResolver(),
+                    Settings.Secure.ACCESSIBILITY_ENABLED, 0) != 1) {
+                Settings.Secure.putInt(ctx.getContentResolver(),
+                        Settings.Secure.ACCESSIBILITY_ENABLED, 1);
+            }
         } catch (Exception e) {
             Log.w(TAG, "ensure failed: " + e.getClass().getSimpleName());
         }
@@ -45,8 +50,13 @@ final class AccessibilityGuard {
             return LOCAL_VOICE + ":" + WRIST_GESTURE;
         }
         StringBuilder sb = new StringBuilder(current);
+        java.util.Set<ComponentName> enabled = new java.util.HashSet<>();
+        for (String entry : current.split(":")) {
+            ComponentName component = ComponentName.unflattenFromString(entry);
+            if (component != null) enabled.add(component);
+        }
         for (String svc : new String[]{LOCAL_VOICE, WRIST_GESTURE}) {
-            if (!current.contains(svc)) {
+            if (!enabled.contains(ComponentName.unflattenFromString(svc))) {
                 sb.append(':').append(svc);
             }
         }

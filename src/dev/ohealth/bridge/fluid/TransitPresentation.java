@@ -7,11 +7,14 @@ import org.json.JSONObject;
 final class TransitPresentation {
     static String build(String heading,String line,String station,String next,String detail,
                         String eta,String state,int color,float progress,JSONArray legs,int index) {
-        try { return new JSONObject().put("heading",trim(heading,70)).put("line",trim(line,50))
+        try {
+            JSONObject model = new JSONObject().put("heading",trim(heading,70)).put("line",trim(line,50))
                 .put("station",trim(station,70)).put("next",trim(next,70)).put("detail",trim(detail,150))
                 .put("eta",trim(eta,70)).put("state",trim(state,30)).put("color",color)
-                .put("progress",Math.max(0,Math.min(1,progress))).put("legs",legs==null?new JSONArray():legs)
-                .put("index",index).toString(); } catch(Exception e){return "";}
+                .put("legs",legs==null?new JSONArray():legs).put("index",index);
+            if (Float.isFinite(progress) && progress >= 0) model.put("progress",Math.min(1,progress));
+            return model.toString();
+        } catch(Exception e){return "";}
     }
     static String trim(String s,int n) { if(s==null)return ""; s=s.replaceAll("[\\p{Cntrl}]"," ").trim();return s.substring(0,Math.min(n,s.length())); }
     static JSONObject validate(String value) {
@@ -30,10 +33,53 @@ final class TransitPresentation {
             if (m.find()) return "步行 " + m.group(1) + ("公里".equals(m.group(2)) ? "km" : "m");
             return "步行";
         }
-        if ("wait".equals(state)) return "候车中";
-        if ("transfer".equals(state)) return "准备换乘";
-        if ("alight".equals(state)) return "准备下车";
+        if ("wait".equals(state)) {
+            String action = displayText(model).action;
+            return action.replace("分钟到站", "分到站");
+        }
+        if ("transfer".equals(state) || "alight".equals(state)) return trim(displayText(model).action, 8);
         return trim(model.optString("heading", fallback), 8);
+    }
+
+    static TransitWatchText displayText(JSONObject model) {
+        return TransitWatchText.build(model.optString("state"), model.optString("heading"), model.optString("station"),
+                model.optString("line"), model.optString("next"), model.optString("detail"), model.optString("eta"), -1);
+    }
+
+    static final class CardText {
+        final String action, station, line, detail, timing;
+
+        CardText(String action, String station, String line, String detail, String timing) {
+            this.action = action;
+            this.station = station;
+            this.line = line;
+            this.detail = detail;
+            this.timing = timing;
+        }
+
+        String summary() { return join(station, join(line, detail, " · "), " · "); }
+    }
+
+    static CardText cardText(JSONObject model) {
+        TransitWatchText watch = displayText(model);
+        String line = TransitWatchText.distinct(watch.action, model.optString("line")
+                .replaceAll("[（(][^）)]*[）)]", "").replaceFirst("^地铁(?=.*号线)", ""), " · ");
+        String detail = TransitWatchText.distinct(watch.action + " " + watch.target + " " + line,
+                watch.route, " · ");
+        String timing = watch.extra;
+        String shown = watch.action + " " + watch.target + " " + line + " " + detail + " " + timing;
+        // Retain details that are not part of the structured headline, station, route or ETA.
+        String raw = model.optString("detail");
+        if (!model.optString("station").isEmpty()) {
+            String station = java.util.regex.Pattern.quote(model.optString("station"));
+            raw = raw.replaceAll("(?:下车站|换乘站)\\s*" + station + "(?=\\s*(?:·|$))", "");
+        }
+        detail = join(detail, TransitWatchText.distinct(shown, raw, " · "), " · ");
+        return new CardText(watch.action, watch.target, line, detail, timing);
+    }
+
+    private static String join(String first, String second, String separator) {
+        return first.isEmpty() ? second : second.isEmpty() ? first : first + separator + second;
     }
     static int color(JSONObject segment) {
         String s=segment==null?"":segment.optString("color");

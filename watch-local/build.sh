@@ -12,6 +12,8 @@ if [ -z "${OHEALTH_SIGNING_SCRIPT:-}" ] && [ ! -f "$KEYSTORE" ]; then
     exit 1
 fi
 BUILD="$ROOT/build"
+VERSION="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$ROOT/AndroidManifest.xml")"
+OUTPUT="$ROOT/WatchLocalVoice-$VERSION.apk"
 rm -rf "$BUILD/classes" "$BUILD/dex"
 mkdir -p "$BUILD/classes" "$BUILD/dex"
 find "$ROOT/src" -name '*.java' > "$BUILD/sources.txt"
@@ -28,10 +30,10 @@ fi
 if [ -n "${OHEALTH_SIGNING_SCRIPT:-}" ]; then
     POWERSHELL="$(command -v pwsh.exe || command -v powershell.exe)"
     "$POWERSHELL" -NoProfile -ExecutionPolicy RemoteSigned -File "$(cygpath -m "$OHEALTH_SIGNING_SCRIPT")" \
-        -InputApk "$(cygpath -m "$BUILD/aligned.apk")" -OutputApk "$(cygpath -m "$ROOT/WatchLocalVoice-0.8.apk")"
+        -InputApk "$(cygpath -m "$BUILD/aligned.apk")" -OutputApk "$(cygpath -m "$OUTPUT")"
 else
     java -cp "$BT/lib/apksigner.jar" com.android.apksigner.ApkSignerTool sign --ks "$KEYSTORE" \
         --ks-pass "${OHEALTH_KS_PASS:-pass:android}" --ks-key-alias "${OHEALTH_KS_ALIAS:-androiddebugkey}" \
-        --out "$ROOT/WatchLocalVoice-0.8.apk" "$BUILD/aligned.apk"
+        --out "$OUTPUT" "$BUILD/aligned.apk"
 fi
-java -cp "$BT/lib/apksigner.jar" com.android.apksigner.ApkSignerTool verify "$ROOT/WatchLocalVoice-0.8.apk"
+java -cp "$BT/lib/apksigner.jar" com.android.apksigner.ApkSignerTool verify "$OUTPUT"

@@ -13,7 +13,9 @@ final class AmapTransitSession {
     static final long TIMEOUT = 30 * 60_000L;
     private static final long LIVE_TIMEOUT = 120_000L;
     private final ArrayDeque<JSONObject> plans = new ArrayDeque<>();
-    private final ArrayDeque<JSONObject> reusablePlans = new ArrayDeque<>();
+    private JSONObject lastMatchedPlan;
+    private long lastMatchedLiveAt;
+    private String lastMatchedLive = "";
     private JSONObject card, live;
     private JSONArray stages;
     private boolean active, navigationConfirmed, displayed;
@@ -28,9 +30,8 @@ final class AmapTransitSession {
 
     synchronized AmapSceneData end() {
         active = false; navigationConfirmed = false; displayed = false; card = null; stages = null; live = null;
-        // Discard saved geometry on end so a fresh navigation start never inherits a previous
-        // route's station names. reusablePlans is intentionally not repopulated here.
-        plans.clear(); reusablePlans.clear(); liveSignature = "";
+        plans.clear();
+        liveSignature = "";
         return AmapSceneData.end(AmapSceneSource.TRANSIT);
     }
 
@@ -52,6 +53,7 @@ final class AmapTransitSession {
                     // A changed itinerary invalidates live data from the previous route.
                     if (stages != null && !stageKey(stages).equals(stageKey(nextStages))) {
                         live = null; liveSignature = "";
+                        lastMatchedPlan = null;
                     }
                     stages = nextStages;
                 }
@@ -96,7 +98,12 @@ final class AmapTransitSession {
     }
 
     synchronized boolean hasCard() { return active && (card != null || navigationConfirmed && live != null); }
-    synchronized AmapSceneData confirmNavigation(long now) { if(plans.isEmpty())plans.addAll(reusablePlans); navigationConfirmed = true; active = true; updated = now; return render(now); }
+    synchronized AmapSceneData confirmNavigation(long now) {
+        navigationConfirmed = true;
+        active = true;
+        updated = now;
+        return render(now);
+    }
 
     private AmapSceneData render(long now) {
         if (card == null) return renderLive(now);
@@ -152,8 +159,17 @@ final class AmapTransitSession {
         AmapSceneData result = new AmapSceneData(AmapSceneSource.TRANSIT, false, instruction, join(body.toString(), eta),
                 -1, card.optInt("pathRemainTime", -1), -1, null, nodes.toString(), index);
         JSONArray displayLegs = new JSONArray();
-        try { if(stages!=null) for(int i=0;i<stages.length();i++) displayLegs.put(new JSONObject()
-                    .put("label",text(stages.optJSONObject(i),"text")).put("color",i==index?TransitPresentation.color(segment):0xff8b919a).put("weight",1)); }
+        try {
+            if (stages != null) for (int i = 0; i < stages.length(); i++) {
+                JSONObject plannedSegment = segment(plan, i);
+                JSONObject step = stages.optJSONObject(i);
+                String label = text(step, "text");
+                displayLegs.put(new JSONObject()
+                        .put("label", label.isEmpty() ? (walk(step) ? "步行" : "路段") : TransitPresentation.trim(label, 70))
+                        .put("color", plannedSegment == null ? 0xff8b919a : TransitPresentation.color(plannedSegment))
+                        .put("weight", plannedSegment == null ? 60 : Math.max(1, plannedSegment.optInt("drivertime", 60))));
+            }
+        }
         catch(Exception ignored){}
         String offName = segment == null ? "" : text(segment.optJSONObject("off_station"), "name");
         if (offName.isEmpty() && segment != null) offName = text(segment.optJSONObject("off_station"), "stationName");
@@ -169,7 +185,8 @@ final class AmapTransitSession {
             rideDetail = (transfer ? "换乘站 " : "下车站 ") + offName + " · " + rideDetail;
             if (stops >= 0 && stops <= 1 && !state.equals("transfer")) state = transfer ? "transfer" : "alight";
         }
-        result.transitPresentation=TransitPresentation.build(instruction,routeLine,destination,next,rideDetail,eta,state,TransitPresentation.color(segment),0,displayLegs,index);
+        String displayEta = result.seconds < 0 ? eta : join(eta,"全程剩 "+((result.seconds+59L)/60)+" 分钟");
+        result.transitPresentation=TransitPresentation.build(instruction,routeLine,destination,next,rideDetail,displayEta,state,TransitPresentation.color(segment),-1,displayLegs,index);
         try {
             JSONObject presentation = new JSONObject(result.transitPresentation);
             presentation.put("start", segment == null ? "当前位置" : text(segment.optJSONObject("on_station"), "name"));
@@ -186,7 +203,12 @@ final class AmapTransitSession {
         long path=location.optLong("pathID",-1);
         JSONObject plan=null;
         for(JSONObject p:plans) if(path>0 && p.optLong("path_id",-2)==path){plan=p;break;}
-        if(plan==null)return null; // Never join an update to a different preview route.
+        if (plan == null && plans.isEmpty() && lastMatchedPlan != null && path > 0
+                && path == lastMatchedPlan.optLong("path_id", -1) && liveAt > lastMatchedLiveAt
+                && now - lastMatchedLiveAt < LIVE_TIMEOUT && !liveSignature.equals(lastMatchedLive)) {
+            plan = lastMatchedPlan;
+        }
+        if (plan == null) return null;
         JSONArray segments=plan.optJSONArray("segmentlist"); if(segments==null||segments.length()==0)return null;
         int group=location.optInt("groupIndex",-1), groupType=location.optInt("groupType",-1);
         String busId=text(location,"busID"); int ride=-1;
@@ -232,7 +254,7 @@ final class AmapTransitSession {
         }
         if(seconds>=0)eta=join(eta,"全程剩 "+((seconds+59)/60)+" 分钟");
         JSONArray displayLegs=new JSONArray();StringBuilder nodes=new StringBuilder();int currentIndex=segIndex*2+(riding?1:0);
-        float progress=0;
+        float progress=-1;
         try{
             for(int i=0;i<segments.length();i++){
                 JSONObject s=segments.getJSONObject(i);
@@ -245,6 +267,10 @@ final class AmapTransitSession {
             int total=riding?segment.optInt("driverlength",0):finalWalk?plan.optInt("endfootlength",0):segment.optInt("footlength",0);
             if(total>0&&meters>=0)progress=Math.max(0,Math.min(1,1f-(float)meters/total));
         }catch(Exception ignored){}
+        if (plans.isEmpty()) plans.addFirst(plan);
+        lastMatchedPlan = plan;
+        lastMatchedLiveAt = liveAt;
+        lastMatchedLive = liveSignature;
         AmapSceneData result=new AmapSceneData(AmapSceneSource.TRANSIT,false,heading,join(station,join(detail,eta)),meters,seconds,-1,null,nodes.toString(),currentIndex);
         result.transitPresentation=TransitPresentation.build(heading,line,station,next,detail,eta,state,TransitPresentation.color(segment),progress,displayLegs,currentIndex);
         try {
