@@ -120,7 +120,9 @@ public final class HeytapBattery {
                     }
                 } catch (Throwable ignored) {
                 }
-                handler.postDelayed(this, HEARTBEAT_MS);
+                // Screen off: nobody is looking at the card; check far less often so the
+                // module provider is not woken out of Honor's freezer every 15 s.
+                handler.postDelayed(this, FindWatchDispatcher.interactive() ? HEARTBEAT_MS : 120000L);
             }
         }, 5000L);
     }

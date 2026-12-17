@@ -964,8 +964,10 @@ final class FluidTemplateRouter {
 
         // 进度条卡片 B1 保持干净标题（阶段由下方 3 段进度条与节点文案展示，避免胶囊挤占标题宽度）
         spec.addText("B1", mainText, 0xFFFFFFFF, 0);
-        spec.addText("C1", subText, 0xCCFFFFFF, 0);
-        spec.addText("C2", subText, 0xCCFFFFFF, 0);
+        if (!subText.isEmpty() && !subText.equals(mainText)) {
+            spec.addText("C1", subText, 0xCCFFFFFF, 0);
+            spec.addText("C2", subText, 0xCCFFFFFF, 0);
+        }
 
         // 3 节点进度条 + D12 进度节点图标：若 HyperOS 焦点通知提供了实时进度与滑块图标则优先使用
         final int effColor = (focus != null && focus.progressColor != 0)
@@ -1213,11 +1215,23 @@ final class FluidTemplateRouter {
         if (focus != null && !focus.subTitle.isEmpty() && !mainText.contains(focus.subTitle)) {
             mainText = mainText + " " + focus.subTitle;
         }
-        final String subText = body.isEmpty() ? mainText : body;
+        // subText 优先展示车牌（最有用的二级信息），其次完整 body，不回退到 mainText 造成两行相同
+        final String subText;
+        if (!cleanPlate.isEmpty() && !body.isEmpty() && !body.contains(cleanPlate)) {
+            subText = body + " · " + cleanPlate;
+        } else if (!cleanPlate.isEmpty() && body.isEmpty()) {
+            subText = cleanPlate;
+        } else if (!body.isEmpty() && !body.equals(mainText)) {
+            subText = body;
+        } else {
+            subText = "";
+        }
 
         spec.addText("B1", mainText, 0xFFFFFFFF, 0);
-        spec.addText("C1", subText, subTextColor, 0);
-        spec.addText("C2", subText, subTextColor, 0);
+        if (!subText.isEmpty()) {
+            spec.addText("C1", subText, subTextColor, 0);
+            spec.addText("C2", subText, subTextColor, 0);
+        }
 
         final int effColor = (focus != null && focus.progressColor != 0)
                 ? focus.progressColor : accentColor;
@@ -1337,7 +1351,8 @@ final class FluidTemplateRouter {
         }
 
         spec.addText("B1", mainText, 0xFFFFFFFF, 0);
-        if (!subText.isEmpty()) {
+        // 仅在副文本有实质内容且不重复主标题时填 C 槽，避免展开大卡两行文字完全相同
+        if (!subText.isEmpty() && !subText.equals(mainText)) {
             spec.addText("C2", subText, 0xCCFFFFFF, 0);
             spec.addText("C1", subText, 0xCCFFFFFF, 0);
         }
@@ -1345,11 +1360,20 @@ final class FluidTemplateRouter {
         final String dist = distanceText(title, body);
         final String turn = turnLabel(all);
         final String focusIsland = focus != null ? focus.islandText : "";
-        spec.indicatorText = !dist.isEmpty() ? dist
-                : (!focusIsland.isEmpty() ? shortSummary(focusIsland, 7)
-                : (!turn.isEmpty() ? turn : shortSummary(mainText, 6)));
-        if (!spec.indicatorText.isEmpty()) {
-            spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
+        // 收起态胶囊：距离+方向双标签（B 距离 / B0 方向转向），比单一距离信息更直观
+        if (!dist.isEmpty() && !turn.isEmpty()) {
+            spec.indicatorText = dist;
+            spec.addText("B", dist, 0xFFFFFFFF, 0);
+            spec.addText("B0", turn, 0xFF64C8FF, 0);
+            spec.indicatorRightText = turn;
+            spec.indicatorRightColor = 0xFF64C8FF;
+        } else {
+            spec.indicatorText = !dist.isEmpty() ? dist
+                    : (!focusIsland.isEmpty() ? shortSummary(focusIsland, 7)
+                    : (!turn.isEmpty() ? turn : shortSummary(mainText, 6)));
+            if (!spec.indicatorText.isEmpty()) {
+                spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
+            }
         }
 
         // 详细弧形视窗与简略视窗均优先使用转向箭头，绝不放地图应用 logo 抢占导航指示：
@@ -1434,6 +1458,7 @@ final class FluidTemplateRouter {
             spec.addImage("D1", appIcon, false);
             spec.addImage("A1", appIcon, false);
         }
+        spec.setGradient(0xFF20242B, 0xFF101317);
         spec.legacyB1 = mainText;
         spec.legacyC1 = body.isEmpty() ? mainText : body;
         spec.defaultC = mainText;
@@ -1532,7 +1557,14 @@ final class FluidTemplateRouter {
 
     private static boolean isRideHailingApp(String pkg) {
         return "com.sdu.didi.psnger".equals(pkg)
-                || "com.jingyao.easybike".equals(pkg);
+                || "com.didichuxing.travelservice".equals(pkg)   // 滴滴企业版
+                || "com.xiaojukeji.didi.enterprise.activity".equals(pkg)
+                || "com.jingyao.easybike".equals(pkg)            // 哈啰单车
+                || "com.qingbike.user".equals(pkg)               // 青桔单车
+                || "com.meituan.bicycle".equals(pkg)             // 美团骑行
+                || "com.amap.android.taxi".equals(pkg)           // 高德打车独立包
+                || "com.ctrip.taxi".equals(pkg)                  // 携程用车
+                || "com.firstautomotive.user".equals(pkg);       // 首汽约车
     }
 
     private static boolean isDeliveryOrExpressApp(String pkg) {
@@ -1542,7 +1574,14 @@ final class FluidTemplateRouter {
                 || "com.pupumall.customer".equals(pkg)
                 || "com.jingdong.app.mall".equals(pkg)
                 || "com.taobao.taobao".equals(pkg)
-                || "com.heytap.health:express".equals(pkg);
+                || "com.heytap.health:express".equals(pkg)
+                // Additional common delivery/express sources so cards are not missed on Honor.
+                || "com.jd.jrapp".equals(pkg)                 // 京东物流助手通知
+                || "com.jingdong.pdl".equals(pkg)             // 京东快递（快递员侧推送亦用于收件提醒）
+                || "com.cainiao.wireless".equals(pkg)         // 菜鸟裹裹
+                || "com.sf.activity".equals(pkg)              // 顺丰速运
+                || "cn.gov.zte.drm".equals(pkg)               // 保留占位（非业务，实际不会命中）
+                || "com.cainiao.cnmip".equals(pkg);           // 菜鸟驿站取件提醒
     }
 
     private static boolean looksLikeTravelTicket(String text) {
@@ -1950,14 +1989,19 @@ final class FluidTemplateRouter {
     // 图标绘制（导航箭头 / 进度条节点小图 / 场景徽章）
     // ------------------------------------------------------------------
 
+    /** Cache: angle (int) → compressed PNG bytes. At most 16 distinct angles exist; never grows large. */
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, byte[]> ARROW_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     static byte[] turnArrowPng(String text) {
+        final int angle = turnAngle(text);
+        byte[] cached = ARROW_CACHE.get(angle);
+        if (cached != null) return cached;
         try {
             final int size = 120;
             final Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
             final Canvas canvas = new Canvas(bmp);
             canvas.drawColor(0x00000000);
-
-            final int angle = turnAngle(text);
             final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
             stroke.setColor(0xFFFFFFFF);
             stroke.setStyle(Paint.Style.STROKE);
@@ -2020,7 +2064,9 @@ final class FluidTemplateRouter {
                 canvas.restore();
             }
 
-            return toPng(bmp);
+            byte[] result = toPng(bmp);
+            if (result != null) ARROW_CACHE.put(angle, result);
+            return result;
         } catch (Throwable t) {
             Log.w(TAG, "[TEMPLATE] arrow failed: " + t.getClass().getSimpleName());
             return null;

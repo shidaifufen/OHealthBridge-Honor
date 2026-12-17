@@ -29,6 +29,11 @@
 
 这是一次手表本机配置，重启后由系统设置持久化，不是给所有安装 APK 的用户自动改设置。其他同固件设备可先开启本地能力项，再到手表“设置 → 手势与按键 → 手势 → 表盘”选择智能执行。没有进行真实佩戴手势或重启全流程验收，不把设置值验证等同于全部动作实测。
 
+> **已撤回（honor.28）：`heytap_scene_sense_enable=1` 导致手机音乐无法上表。**
+> 手表音乐控制器 17.0.0.97（`m1.c.l`）和桌面（`vb.c.t`）在处理手机音乐事件前都会读取 `Settings.Global heytap_scene_sense_enable`，值为 1 时打印 `handleEvent ignore due to scene enable` 并直接丢弃，改由 SceneSense 场景源供数。手机端在 1fede18067 已停用 SceneSense 发布，所以开启后手表进入场景模式却没有任何数据，表现为“手机在播、手表无音乐卡片”。
+> 2026-12-16 已在手表执行 `settings put global heytap_scene_sense_enable 0`，Apple Music 曲名、歌手、封面立即显示，手表“下一首”可切换手机曲目。
+> 副作用（15:34 实测）：手表设置的 `GestureSettingsProvider` 检测到该值为 0 后记录 `smart execution disabled`，把表盘双指互捏快捷方式从智能执行恢复为开启前保存的流体云（`com.oplus.fluidcloud/.CardService`）。在这版固件上，“表盘智能执行”和“手机音乐上表”依赖同一个开关，二者只能选一个，除非手机端恢复 SceneSense 118 通道发布。
+
 
 ## 实际入睡联动修正
 

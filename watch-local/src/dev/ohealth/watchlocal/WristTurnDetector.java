@@ -1,97 +1,115 @@
 package dev.ohealth.watchlocal;
 
-/** Recognizes two deliberate wrist rolls, each followed by a return. */
+/**
+ * Recognizes two deliberate lateral shakes of the wrist — a quick translation
+ * left-right-left-right (or right-left-right-left) in the watch plane.
+ *
+ * <p>Feeding samples of the linear-acceleration sensor (gravity removed) is enough;
+ * the wrist turn detection only needs x/y/z lateral components. Timing windows are
+ * deliberately generous so a real arm-coupled shake (slower than a bench sine burst)
+ * still completes: bursts may last up to 700 ms, gaps up to 900 ms, whole sequence
+ * up to 3.5 s. A sub-40 ms lateral blip is treated as noise and ignored instead of
+ * discarding the whole sequence.
+ */
 final class WristTurnDetector {
-    private static final long MIN_PULSE_MS = 55, MAX_PULSE_MS = 480;
-    private static final long MAX_GAP_MS = 520, MAX_SEQUENCE_MS = 2100, COOLDOWN_MS = 1200;
-    private final float startRate, minAngle;
-    private long previous, stableSince, sequenceAt, pulseAt, lastPulseEnd, blockedUntil;
-    private int axis, firstSign, completed;
-    private boolean pulsing;
-    private float angle, netAngle;
+    /** Optional sink for recognition-path diagnostics; null disables logging. */
+    interface Report { void accept(String message); }
 
-    WristTurnDetector(float startRate, float minAngle) {
-        this.startRate = startRate;
-        this.minAngle = minAngle;
+    private static final long MAX_BURST_MS     = 700;
+    private static final long MIN_BURST_MS     = 40;
+    private static final long MAX_GAP_MS       = 900;
+    private static final long MAX_SEQUENCE_MS  = 3500;
+    private static final long COOLDOWN_MS      = 1200;
+    private static final float Z_TOLERANCE      = 1.4f;
+
+    private final float startThreshold;
+    private final float sustainThreshold;
+    private final Report report;
+    private long previous, sequenceAt, burstAt, lastBurstEnd, blockedUntil, lastLog;
+    private int completed, axis, firstSign;
+    private boolean inBurst;
+    private float peakLateral;
+
+    WristTurnDetector(float sensitivityLevel, float ignoredAngle, Report report) {
+        startThreshold = sensitivityLevel;
+        sustainThreshold = sensitivityLevel * 0.55f;
+        this.report = report;
     }
 
-    boolean update(long now, float x, float y, float z, float acceleration, float faceUp) {
+    boolean update(long now, float x, float y, float z,
+                   float acceleration, float faceUp) {
         long dt = previous == 0 ? 0 : now - previous;
         previous = now;
-        if (dt <= 0 || dt > 90 || !Float.isFinite(acceleration) || acceleration > 4.3f || now < blockedUntil) {
-            reset();
-            return false;
-        }
-        final boolean quiet = Math.max(Math.abs(x), Math.max(Math.abs(y), Math.abs(z))) < 0.32f;
+        if (dt <= 0 || dt > 200 || now < blockedUntil) { reset(); return false; }
+
+        float ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
+        float lateral = Math.max(ax, ay);
+        if (lateral > peakLateral) peakLateral = lateral;
+        if (az > lateral + Z_TOLERANCE) { reset(now, "vertical lat=" + lateral + " az=" + az); return false; }
+        if (lateral > 25.0f) { reset(now, "spike lat=" + lateral); return false; }
+
         if (sequenceAt == 0) {
-            if (quiet && faceUp >= 4.5f) {
-                if (stableSince == 0) stableSince = now;
-                return false;
-            }
-            axis = Math.abs(x) > Math.abs(y) ? 0 : 1;
-            float rate = axis == 0 ? x : y;
-            if (stableSince == 0 || now - stableSince < 160 || Math.abs(rate) < startRate
-                    || otherAxis(axis, x, y, z) > Math.abs(rate) * 0.8f) {
-                stableSince = 0;
-                return false;
-            }
+            if (lateral < startThreshold) return false;
+            axis = ax >= ay ? 0 : 1;
+            float raw = axis == 0 ? x : y;
+            firstSign = raw >= 0 ? 1 : -1;
             sequenceAt = now;
-            firstSign = rate < 0 ? -1 : 1;
-            startPulse(now, rate, dt);
+            inBurst = true;
+            burstAt = now;
+            debug(now, "seq start axis=" + axis + " sign=" + firstSign + " lat=" + lateral);
             return false;
         }
-        if (now - sequenceAt > MAX_SEQUENCE_MS || !pulsing && now - lastPulseEnd > MAX_GAP_MS) {
-            reset();
-            return false;
-        }
-        float rate = axis == 0 ? x : y;
-        if (Math.abs(rate) >= startRate && otherAxis(axis, x, y, z) > Math.abs(rate) * 0.95f) {
-            reset();
-            return false;
-        }
+        if (now - sequenceAt > MAX_SEQUENCE_MS) { reset(now, "sequence timeout peak=" + peakLateral); return false; }
+        if (!inBurst && now - lastBurstEnd > MAX_GAP_MS) { reset(now, "gap timeout completed=" + completed + " peak=" + peakLateral); return false; }
+
+        float raw = axis == 0 ? x : y;
         int expected = completed % 2 == 0 ? firstSign : -firstSign;
-        if (!pulsing && rate * expected >= startRate) {
-            startPulse(now, rate, dt);
-        } else if (pulsing && rate * expected >= 0.25f) {
-            angle += rate * dt / 1000f;
-            if (now - pulseAt > MAX_PULSE_MS || Math.abs(angle) > 1.9f) reset();
-        } else if (pulsing) {
-            if (now - pulseAt < MIN_PULSE_MS || Math.abs(angle) < minAngle) {
-                reset();
-                return false;
+
+        if (inBurst) {
+            if (lateral >= sustainThreshold) {
+                if (now - burstAt > MAX_BURST_MS) { reset(now, "burst overrun lat=" + lateral); return false; }
+            } else {
+                long dur = now - burstAt;
+                if (dur < MIN_BURST_MS) return false;
+                completed++;
+                lastBurstEnd = now;
+                inBurst = false;
+                debug(now, "burst " + completed + " dur=" + dur + " peak=" + peakLateral);
+                peakLateral = 0;
+                if (completed == 4) {
+                    reset();
+                    blockedUntil = now + COOLDOWN_MS;
+                    debug(now, "recognized");
+                    return true;
+                }
             }
-            netAngle += angle;
-            completed++;
-            lastPulseEnd = now;
-            pulsing = false;
-            if (completed == 4) {
-                boolean match = Math.abs(netAngle) <= 0.5f && faceUp >= 3.0f;
-                reset();
-                if (match) blockedUntil = now + COOLDOWN_MS;
-                return match;
-            }
-            if (rate * -expected >= startRate) startPulse(now, rate, dt);
-        } else if (rate * -expected >= startRate) {
-            reset();
+        } else if (lateral >= startThreshold) {
+            int sign = raw >= 0 ? 1 : -1;
+            if (sign != expected) { reset(now, "wrong dir lat=" + lateral + " want=" + expected); return false; }
+            inBurst = true;
+            burstAt = now;
+            peakLateral = lateral;
         }
         return false;
     }
 
-    private static float otherAxis(int axis, float x, float y, float z) {
-        return Math.max(Math.abs(axis == 0 ? y : x), Math.abs(z));
-    }
-
-    private void startPulse(long now, float rate, long dt) {
-        pulsing = true;
-        pulseAt = now;
-        angle = rate * dt / 1000f;
-    }
-
     private void reset() {
         sequenceAt = 0;
-        stableSince = 0;
+        inBurst = false;
         completed = 0;
-        netAngle = 0;
-        pulsing = false;
+        peakLateral = 0;
+    }
+
+    private void reset(long now, String reason) {
+        reset();
+        debug(now, "reset: " + reason);
+    }
+
+    private void debug(long now, String message) {
+        if (report == null) return;
+        boolean important = message.startsWith("burst") || message.startsWith("recognized");
+        if (!important && now - lastLog < 300) return;
+        lastLog = now;
+        report.accept(message);
     }
 }

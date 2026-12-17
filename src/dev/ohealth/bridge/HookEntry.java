@@ -41,7 +41,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam;
 public class HookEntry extends XposedModule {
 
     public static final String TARGET_PKG = "com.heytap.health";
-    public static final String MODULE_VERSION = "2.94.2-honor.24";
+    public static final String MODULE_VERSION = "2.94.2-honor.35";
     private static final String TAG = "OHealthBridge";
     private static boolean sNotified = false;
     private static boolean sInstalled = false;
@@ -381,7 +381,9 @@ public class HookEntry extends XposedModule {
      */
     private void onAppReady() {
         if (Targets.appContext() != null) dev.ohealth.bridge.sleep.SleepSnoreBridge.install(this, Targets.appContext().getClassLoader());
-        // Local watch smart execution is handled by its native gesture settings; no phone SceneSense probe is needed.
+        if (Config.get().musicControl
+                && sProcessName != null && sProcessName.endsWith(":transport"))
+            dev.ohealth.bridge.scene.HonorSceneBridge.install(Targets.appContext());
         if (isMainProcess()) {
             dev.ohealth.bridge.mijia.WatchMijiaBridge.checkProvider(Targets.appContext());
             if (Config.get().musicControl)

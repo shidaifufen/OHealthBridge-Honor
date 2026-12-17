@@ -28,8 +28,9 @@ final class AmapTransitSession {
 
     synchronized AmapSceneData end() {
         active = false; navigationConfirmed = false; displayed = false; card = null; stages = null; live = null;
-        // Keep route geometry only for an explicit new start. Normal post-end messages cannot reuse it.
-        if(!plans.isEmpty()){reusablePlans.clear();reusablePlans.addAll(plans);}plans.clear();liveSignature = "";
+        // Discard saved geometry on end so a fresh navigation start never inherits a previous
+        // route's station names. reusablePlans is intentionally not repopulated here.
+        plans.clear(); reusablePlans.clear(); liveSignature = "";
         return AmapSceneData.end(AmapSceneSource.TRANSIT);
     }
 

@@ -15,12 +15,21 @@ import dev.ohealth.bridge.Config;
 import dev.ohealth.bridge.Targets;
 import dev.ohealth.bridge.Xp;
 
-/** Publishes actual Android media sessions to the paired watch's native SceneSense service. */
+/**
+ * Publishes actual Android media sessions to the paired watch's native SceneSense service.
+ *
+ * <p><b>DISABLED in honor.32</b>: class=118 MCU packets with our current SceneWire envelope
+ * cause the watch-side musiccontroller to crash immediately after receipt, taking down
+ * Health's own SID=8 music channel with it. The correct SceneSense$SceneSyncMessage proto
+ * framing must be reverse-engineered from dataengine DEX before re-enabling. Set
+ * {@link #ENABLED} back to true once the proto layout is confirmed.
+ */
 public final class HonorSceneBridge {
+    /** Set false to prevent class=118 packets that crash watch musiccontroller. */
+    private static final boolean ENABLED = false;
     private static final String TAG = "OHealthBridge.Scene";
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static Context context;
-    private static boolean unavailableReported;
     private static MediaSessionManager sessions;
     private static MediaController current;
     private static String peer = "", localId = "", lastIcon = "", signature = "";
@@ -40,12 +49,8 @@ public final class HonorSceneBridge {
     }};
     private HonorSceneBridge() {}
     public static synchronized void install(Context ctx) {
-        if (context != null || ctx == null || !"HONOR".equalsIgnoreCase(Build.MANUFACTURER)) return;
-        if (!hasNativeRoute()) {
-            if (!unavailableReported) Xp.log(TAG,"scene_transport_unavailable: health has no route for service 118");
-            unavailableReported = true;
-            return;
-        }
+        if (!ENABLED) { Xp.log(TAG,"scene_bridge_disabled_watch_stability"); return; }
+        if (context != null || ctx == null) return;
         context = ctx.getApplicationContext();
         sessions = context.getSystemService(MediaSessionManager.class);
         localId = Settings.Secure.getString(context.getContentResolver(),Settings.Secure.ANDROID_ID);
@@ -55,16 +60,15 @@ public final class HonorSceneBridge {
         catch (SecurityException e) { Xp.log(TAG,"media_access_requires_notification_listener"); }
         Xp.log(TAG,"native_scene_bridge_ready");
     }
-    private static boolean hasNativeRoute() {
-        try {
-            Class<?> registry=Xp.findClass("ng0.f"), keyType=Xp.findClass("ng0.e");
-            Object routes=Xp.getStaticObjectField(registry,"e");
-            Object index=Xp.getObjectField(Xp.getObjectField(routes,"a"),"a");
-            Object key=keyType.getMethod("a",int.class,String.class).invoke(null,118,"?");
-            Object direct=keyType.getMethod("a",int.class,String.class).invoke(null,118,"1");
-            return index instanceof Map && (((Map<?,?>)index).containsKey(key)||((Map<?,?>)index).containsKey(direct));
-        }catch(Exception e){return false;}
-    }
+
+    // Health 6.13.2 route facts confirmed from live OAF routing logs
+    // ("find Olink to OAF route <sid> to urns:[oaf:<Agent>#<urn>#<cmd>]"):
+    // SID=1 is wear:devicemanager2, whose McuDeviceManagerAgent carries every MCU-class
+    // command (cmd suffixes 5/7/8/35/56/104/106/107/110/132...). The watch-side dataengine
+    // demultiplexes by MCU class=118, so scene packets go as MessageEvent(1, 118, bytes).
+    private static final int MCU_ROUTE_SID = 1;
+    private static final int MCU_SCENE_CMD = 118;
+
     private static ComponentName component() { return new ComponentName("com.heytap.health","com.heytap.health.watch.commonnotification.HeytapNotificationListenerService"); }
     private static String connectedPeer() {
         if (!Targets.isCurrentConnected()) return "";
@@ -113,7 +117,8 @@ public final class HonorSceneBridge {
         ctrl.write(103);
         String key=scene+"|"+pkg+"|"+title+"|"+subtitle+"|"+playing+"|"+volume+"|"+actions;
         long now=SystemClock.elapsedRealtime(); if(!force && key.equals(signature) && now-lastSent<30000)return;
-        if(!pkg.equals(lastIcon)) { if(!icon(pkg,app)) return; lastIcon=pkg; }
+        // Icon delivery must never block the scene payload; retry it on later ticks.
+        if(!pkg.equals(lastIcon)) { icon(pkg,app); lastIcon=pkg; }
         SceneWire payload=new SceneWire().text(1,pkg).number(2,1).bytes(3,ctrl.toByteArray()).number(4,playing?1:0);
         if(scene==1) payload.number(5,1).number(6,0).number(7,volume).number(8,max).text(9,app).number(10,1);
         else payload.text(5,title).text(6,subtitle).number(7,metadata==null?0:Math.min(Integer.MAX_VALUE,Math.max(0,metadata.getLong(MediaMetadata.METADATA_KEY_DURATION))))
@@ -136,16 +141,40 @@ public final class HonorSceneBridge {
         try {
             byte[] device=new SceneWire().text(1,localId).text(2,peer).number(3,8).number(4,9).text(5,Build.MODEL).build();
             byte[] packet=new SceneWire().number(1,++sequence).bytes(2,device).number(3,type).number(4,sceneId).bytes(5,payload).number(6,1).build();
-            Class<?> typeClass=Xp.findClass("com.oplus.wearable.linkservice.sdk.common.MessageEvent");
-            Object event=typeClass.getConstructor(int.class,int.class,byte[].class).newInstance(118,1,packet);
-            Xp.callMethod(event,"setCacheOption",16);
+            Class<?> typeClass=null;
+            for(String name:new String[]{"com.oplus.wearable.linkservice.sdk.common.MessageEvent","jt.c","vp.c","ng0.c"}){
+                try{typeClass=Xp.findClass(name);break;}catch(Exception ignored){}
+            }
+            if(typeClass==null){Xp.log(TAG,"MessageEvent_class_not_found");return false;}
+            // SID=1 (wear:devicemanager2) carries all MCU-class packets in Health 6.13.2;
+            // the watch dataengine demultiplexes by MCU class=118.
+            Object event=typeClass.getConstructor(int.class,int.class,byte[].class).newInstance(MCU_ROUTE_SID,MCU_SCENE_CMD,packet);
+            try{Xp.callMethod(event,"setCacheOption",16);}catch(Exception ignored){}
             boolean sent=Targets.sendMessageToWatch(event); if(!sent)Xp.log(TAG,"transport_rejected type="+type); return sent;
         }catch(Exception e) { Xp.log(TAG,"send_failed "+e.getClass().getSimpleName()); return false; }
     }
     private static void register() {
         Object api=Targets.primaryMessageApi(); if(api==null || registeredApi==api)return;
-        try { Class<?> callbackType=Xp.findClass("jt.d$a");
-            listener=Proxy.newProxyInstance(callbackType.getClassLoader(),new Class<?>[]{callbackType},(p,m,a)->{
+        try {
+            // Discover the receiver interface across Health generations: any method on the
+            // message API taking (int, int, <callback>) where <callback> declares
+            // onMessageReceived(String, MessageEvent).
+            Method register=null; Class<?> callbackType=null;
+            for (Method m:api.getClass().getMethods()) {
+                Class<?>[] p=m.getParameterTypes();
+                if (p.length!=3 || p[0]!=int.class || p[1]!=int.class || p[2].isPrimitive()) continue;
+                for (Method cb:p[2].getMethods()) {
+                    Class<?>[] cp=cb.getParameterTypes();
+                    if (cb.getName().equals("onMessageReceived") && cp.length==2
+                            && cp[0]==String.class && cp[1].getName().endsWith("MessageEvent")) {
+                        register=m; callbackType=p[2]; break;
+                    }
+                }
+                if (register!=null) break;
+            }
+            if (callbackType==null) { Xp.log(TAG,"receiver_interface_not_found"); return; }
+            final Method target=register; final Class<?> type=callbackType;
+            listener=Proxy.newProxyInstance(type.getClassLoader(),new Class<?>[]{type},(p,m,a)->{
                 if(m.getName().equals("onMessageReceived") && a!=null && a.length==2) {
                     String node=(String)a[0]; Object evt=a[1]; byte[] bytes=(byte[])Xp.callMethod(evt,"getData");
                     if(bytes!=null && bytes.length<=65536) main.post(()->receive(node,bytes));
@@ -153,7 +182,8 @@ public final class HonorSceneBridge {
                 else if(m.getName().equals("equals")) return p==a[0];
                 return null;
             });
-            api.getClass().getMethod("b",int.class,int.class,callbackType).invoke(api,118,-1,listener);
+            target.setAccessible(true);
+            target.invoke(api,MCU_SCENE_CMD,-1,listener);
             registeredApi=api; Xp.log(TAG,"scene_control_receiver_ready");
         }catch(Exception e) { Xp.log(TAG,"receiver_failed "+e.getClass().getSimpleName()); }
     }

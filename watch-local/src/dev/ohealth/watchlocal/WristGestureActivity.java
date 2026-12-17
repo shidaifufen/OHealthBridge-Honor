@@ -1,256 +1,334 @@
 package dev.ohealth.watchlocal;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.ResolveInfo;
+import android.graphics.Typeface;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.view.Gravity;
 import android.view.View;
-import android.view.WindowManager;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
-import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.function.Consumer;
 
+/**
+ * Hand-gesture overview page.
+ *
+ * <p>Layout mirrors the system gesture settings style:
+ * master toggle → three gesture rows (each opens its detail page) →
+ * native-gesture conflict info → accessibility shortcut.
+ */
 public final class WristGestureActivity extends Activity {
-    private static final String[] LOCATIONS = {WristGestureRules.WATCH_FACE, WristGestureRules.SYSTEM_UI,
-            WristGestureRules.APPS};
-    private static final String[] ACTIONS = {"不生效", "返回", "打开应用", "回表盘"};
-    private static final String[] APP_ACTIONS = {"不生效", "返回", "打开应用", "回表盘", "沿用其他应用"};
+
+    static final String EXTRA_SUFFIX = "gesture_suffix";
+    static final String EXTRA_NAME   = "gesture_name";
+
     private SharedPreferences prefs;
-    private WristMotion motion;
-    private TextView status, serviceStatus;
-    private Spinner location, action, sensitivity;
-    private Button source, target, practice;
-    private String selection = "", selectedSource = "";
-    private boolean armed;
-    private int count;
+    private TextView serviceStatus;
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences(WristMotion.PREFS, MODE_PRIVATE);
-        selectedSource = prefs.getString("last_source", "");
-        motion = new WristMotion(this, () -> {
-            WristGestureService.vibrate(this);
-            status.setText("识别 " + (++count) + " 次");
-        });
+
+        getWindow().setStatusBarColor(0xFF0A0A0A);
+        getWindow().setNavigationBarColor(0xFF0A0A0A);
+
         ScrollView scroll = new ScrollView(this);
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (16 * getResources().getDisplayMetrics().density);
-        panel.setPadding(pad, pad, pad, pad);
-        scroll.addView(panel);
+        scroll.setBackgroundColor(0xFF0A0A0A);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(12), dp(16), dp(40));
+        scroll.addView(root);
         setContentView(scroll);
 
-        label(panel, "双翻腕");
-        label(panel, "表盘朝上，稍停。翻腕、回正，连续两次。");
-        Switch enabled = new Switch(this);
-        enabled.setText("启用双翻腕控制");
-        enabled.setChecked(prefs.getBoolean(WristGestureService.ENABLED, false));
-        enabled.setOnCheckedChangeListener((v,on) -> {
-            prefs.edit().putBoolean(WristGestureService.ENABLED, on).apply();
-            updateServiceStatus();
-            if (on && !WristGestureService.ready()) openAccessibility();
-        });
-        panel.addView(enabled);
-        serviceStatus = label(panel, "");
-        button(panel, "无障碍设置", this::openAccessibility);
+        // ── 页面标题 ──────────────────────────────────────────────────────────
+        heading(root, "手腕手势");
 
-        label(panel, "生效位置");
-        location = spinner(panel, "生效位置", new String[]{"表盘和桌面", "通知与控制中心", "其他应用", "指定应用"});
-        location.setSelection(2);
-        source = button(panel, "选择应用", () -> chooseApp("选择生效应用", pkg -> {
-            selectedSource = pkg;
-            prefs.edit().putString("last_source", pkg).apply();
-            displayRule();
-        }));
-        label(panel, "触发动作");
-        action = spinner(panel, "触发动作", ACTIONS);
-        target = button(panel, "选择要打开的应用", () -> {
-            String rule = selection;
-            if (!rule.isEmpty()) chooseApp("选择要打开的应用", pkg -> {
-                prefs.edit().putString(WristGestureRules.targetKey(rule), pkg).apply();
-                displayTarget();
+        // ── 总开关 & 双指翻页 ────────────────────────────────────────────────
+        card(root, layout -> {
+            Switch enabled = sw(layout, "启用手势控制");
+            enabled.setChecked(prefs.getBoolean(WristGestureService.ENABLED, false));
+            enabled.setOnCheckedChangeListener((v, on) -> {
+                prefs.edit().putBoolean(WristGestureService.ENABLED, on).apply();
+                refreshServiceStatus();
+                if (on && !WristGestureService.ready()) openAccessibility();
+            });
+            serviceStatus = statusText(layout);
+            divider(layout);
+            Switch pinch = sw(layout, "双指互捏翻通知页");
+            pinch.setChecked(prefs.getBoolean(WristGestureService.PINCH_PAGE, true));
+            pinch.setOnCheckedChangeListener((v, on) -> {
+                prefs.edit().putBoolean(WristGestureService.PINCH_PAGE, on).apply();
+                if (on && !WristGestureService.ready()) openAccessibility();
             });
         });
-        button(panel, "试一下当前动作", () -> {
-            int selected = configuredAction();
-            String pkg = prefs.getString(WristGestureRules.targetKey(selection), "");
-            if (!WristGestureService.tryAction(selected, pkg))
-                Toast.makeText(this, "当前动作不可用，检查设置和目标应用", Toast.LENGTH_SHORT).show();
+
+        // ── 三种手势入口 ──────────────────────────────────────────────────────
+        section(root, "手势动作");
+        card(root, layout -> {
+            gestureRow(layout, "双向横晃",  "水平晃腕两次",
+                    WristGestureRules.GESTURE_SHAKE, false);
+            divider(layout);
+            gestureRow(layout, "向下甩腕",  "向下快速甩动一次",
+                    WristGestureRules.GESTURE_FLICK, true);
+            divider(layout);
+            gestureRow(layout, "快速翻腕",  "掌面快速翻转",
+                    WristGestureRules.GESTURE_FLIP,  false);
         });
-        label(panel, "灵敏度");
-        sensitivity = spinner(panel, "翻腕灵敏度", new String[]{"灵敏", "标准", "稳健"});
-        sensitivity.setSelection(prefs.getInt(WristGestureService.SENSITIVITY, 1));
-        select(sensitivity, index -> prefs.edit().putInt(WristGestureService.SENSITIVITY, index).apply());
-        status = label(panel, "");
-        practice = button(panel, "开始练习", () -> {
-            if (armed) stopPractice("练习已结束"); else startPractice();
+
+        // ── 注意事项 ──────────────────────────────────────────────────────────
+        section(root, "说明");
+        card(root, layout -> {
+            hint(layout, "仅亮屏时触发",
+                    "手势识别在屏幕熄灭或锁屏时自动暂停，以节省电量。");
+            hint(layout, "原生手势冲突检测",
+                    nativeConflictSummary());
+            actionRow(layout, "查看原生手势设置", () -> {
+                try {
+                    startActivity(new Intent().setClassName("com.android.settings",
+                            "com.android.settings.heytap.gesture.GestureMainActivity"));
+                } catch (ActivityNotFoundException e) {
+                    Toast.makeText(this, "请从手表「设置 → 辅助功能 → 手势」打开",
+                            Toast.LENGTH_SHORT).show();
+                }
+            });
         });
-        button(panel, "原生手势设置", () -> {
-            try { startActivity(new Intent().setClassName("com.android.settings",
-                    "com.android.settings.heytap.gesture.GestureMainActivity")); }
-            catch (ActivityNotFoundException e) {
-                Toast.makeText(this, "请从手表设置打开手势", Toast.LENGTH_SHORT).show();
-            }
+
+        // ── 无障碍服务 ───────────────────────────────────────────────────────
+        section(root, "权限");
+        card(root, layout ->
+                actionRow(layout, "去无障碍设置开启服务", this::openAccessibility));
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        refreshServiceStatus();
+    }
+
+    // ── 状态刷新 ──────────────────────────────────────────────────────────────
+
+    private void refreshServiceStatus() {
+        if (serviceStatus == null) return;
+        boolean ready = WristGestureService.ready();
+        serviceStatus.setText(ready ? "✓ 无障碍服务已连接" : "⚠ 请在无障碍设置中启用「手腕手势控制」");
+        serviceStatus.setTextColor(ready ? 0xFF4CAF50 : 0xFFFF9800);
+    }
+
+    private String nativeConflictSummary() {
+        android.content.ContentResolver cr = getContentResolver();
+        if (Settings.System.getInt(cr, "heytap_gesture_enable", 0) != 1)
+            return "原生手势总开关已关闭，无冲突。";
+        List<String> taken = new ArrayList<>();
+        if (Settings.System.getInt(cr, "heytap_music_gesture_enable", 0) == 1)
+            taken.add("音乐页手势");
+        if (Settings.System.getInt(cr, "heytap_call_gesture_enable", 0) == 1)
+            taken.add("来电手势");
+        if (Settings.System.getInt(cr, "heytap_alarm_gesture_enable", 0) == 1)
+            taken.add("闹钟手势");
+        if (taken.isEmpty()) return "当前无原生手势冲突。";
+        return "已被系统占用：" + String.join("、", taken);
+    }
+
+    // ── 视图工厂 ─────────────────────────────────────────────────────────────
+
+    /** 整行可点击的手势入口，右侧显示当前全局动作摘要 + 箭头。 */
+    private void gestureRow(LinearLayout parent, String name, String desc,
+                            String suffix, boolean hasDividerAbove) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(0, dp(10), 0, dp(10));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setBackgroundResource(android.R.drawable.list_selector_background);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout textBlock = new LinearLayout(this);
+        textBlock.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        textBlock.setLayoutParams(tbLp);
+
+        TextView title = new TextView(this);
+        title.setText(name);
+        title.setTextSize(15);
+        title.setTextColor(0xFFEEEEEE);
+        title.setTypeface(null, Typeface.BOLD);
+        textBlock.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText(desc);
+        sub.setTextSize(12);
+        sub.setTextColor(0xFF8899AA);
+        textBlock.addView(sub);
+
+        top.addView(textBlock);
+
+        // 当前全局动作摘要（APPS 上下文）
+        int stored = prefs.getInt(WristGestureRules.actionKey(WristGestureRules.APPS, suffix),
+                suffix.isEmpty() ? WristGestureRules.defaultAction(WristGestureRules.APPS)
+                                 : WristGestureRules.NONE);
+        TextView summary = new TextView(this);
+        summary.setText(actionLabel(stored));
+        summary.setTextSize(13);
+        summary.setTextColor(0xFF8899AA);
+        summary.setPadding(dp(8), 0, dp(4), 0);
+        top.addView(summary);
+
+        // 箭头
+        TextView chevron = new TextView(this);
+        chevron.setText("›");
+        chevron.setTextSize(18);
+        chevron.setTextColor(0xFF556677);
+        top.addView(chevron);
+
+        row.addView(top);
+        parent.addView(row);
+
+        row.setOnClickListener(v -> {
+            Intent i = new Intent(this, WristGestureDetailActivity.class);
+            i.putExtra(EXTRA_SUFFIX, suffix);
+            i.putExtra(EXTRA_NAME,   name);
+            startActivity(i);
         });
-        select(location, index -> displayRule());
-        select(action, index -> {
-            if (selection.isEmpty() || index > WristGestureRules.INHERIT) return;
-            prefs.edit().putInt(WristGestureRules.actionKey(selection), index).apply();
-            displayTarget();
-        });
-        displayRule();
     }
 
-    private static TextView label(LinearLayout panel, String text) {
-        TextView view = new TextView(panel.getContext());
-        view.setText(text);
-        panel.addView(view);
-        return view;
+    private String actionLabel(int action) {
+        int idx = WristGestureRules.contextIndex(action);
+        return WristGestureRules.CONTEXT_ACTION_LABELS[idx];
     }
 
-    private static Button button(LinearLayout panel, String text, Runnable click) {
-        Button view = new Button(panel.getContext());
-        view.setText(text);
-        view.setOnClickListener(v -> click.run());
-        panel.addView(view);
-        return view;
+    private void heading(LinearLayout parent, String text) {
+        TextView v = new TextView(this);
+        v.setText(text);
+        v.setTextSize(22);
+        v.setTypeface(null, Typeface.BOLD);
+        v.setTextColor(0xFFFFFFFF);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(8), 0, dp(8));
+        v.setLayoutParams(lp);
+        parent.addView(v);
     }
 
-    private Spinner spinner(LinearLayout panel, String description, String[] options) {
-        Spinner view = new Spinner(this);
-        view.setAdapter(adapter(options));
-        view.setContentDescription(description);
-        panel.addView(view);
-        return view;
+    private void section(LinearLayout parent, String text) {
+        TextView v = new TextView(this);
+        v.setText(text.toUpperCase());
+        v.setTextSize(11);
+        v.setTypeface(null, Typeface.BOLD);
+        v.setTextColor(0xFF8899AA);
+        v.setLetterSpacing(0.08f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(4), dp(20), 0, dp(6));
+        v.setLayoutParams(lp);
+        parent.addView(v);
     }
 
-    private ArrayAdapter<String> adapter(String[] options) {
-        return new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, options);
+    private void card(LinearLayout parent, java.util.function.Consumer<LinearLayout> build) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundColor(0xFF181C22);
+        card.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(2), 0, dp(4));
+        card.setLayoutParams(lp);
+        build.accept(card);
+        parent.addView(card);
     }
 
-    private static void select(Spinner spinner, Consumer<Integer> changed) {
-        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> list, View view, int index, long id) {
-                changed.accept(index);
-            }
-            @Override public void onNothingSelected(AdapterView<?> list) {}
-        });
+    private Switch sw(LinearLayout parent, String text) {
+        Switch v = new Switch(this);
+        v.setText(text);
+        v.setTextColor(0xFFEEEEEE);
+        v.setTextSize(14);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(4), 0, dp(4));
+        v.setLayoutParams(lp);
+        parent.addView(v);
+        return v;
     }
 
-    private void displayRule() {
-        int index = location.getSelectedItemPosition();
-        if (index < 0) return;
-        boolean specificApp = index >= LOCATIONS.length;
-        source.setVisibility(specificApp ? View.VISIBLE : View.GONE);
-        source.setText(selectedSource.isEmpty() ? "选择生效应用" : appLabel(selectedSource));
-        String rule = specificApp ? selectedSource.isEmpty() ? "" : WristGestureRules.APP_PREFIX + selectedSource
-                : LOCATIONS[index];
-        if (!rule.equals(selection)) {
-            selection = rule;
-            if (action.getCount() != (specificApp ? APP_ACTIONS.length : ACTIONS.length))
-                action.setAdapter(adapter(specificApp ? APP_ACTIONS : ACTIONS));
-            action.setSelection(configuredAction());
-        }
-        action.setEnabled(!selection.isEmpty());
-        displayTarget();
+    private TextView statusText(LinearLayout parent) {
+        TextView v = new TextView(this);
+        v.setTextSize(12);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(2), 0, dp(4));
+        v.setLayoutParams(lp);
+        parent.addView(v);
+        return v;
     }
 
-    private int configuredAction() {
-        if (selection.isEmpty()) return WristGestureRules.NONE;
-        return prefs.getInt(WristGestureRules.actionKey(selection), WristGestureRules.defaultAction(selection));
+    private void divider(LinearLayout parent) {
+        View v = new View(this);
+        v.setBackgroundColor(0xFF2A2F38);
+        parent.addView(v, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 1));
     }
 
-    private void displayTarget() {
-        boolean show = configuredAction() == WristGestureRules.OPEN_APP;
-        target.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (show) {
-            String pkg = prefs.getString(WristGestureRules.targetKey(selection), "");
-            target.setText(pkg.isEmpty() ? "选择要打开的应用" : appLabel(pkg));
-        }
+    private void hint(LinearLayout parent, String title, String desc) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(6), 0, dp(2));
+        row.setLayoutParams(lp);
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(13);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(0xFFCCDDEE);
+        row.addView(t);
+        TextView d = new TextView(this);
+        d.setText(desc);
+        d.setTextSize(12);
+        d.setTextColor(0xFF8899AA);
+        d.setLineSpacing(dp(1), 1f);
+        row.addView(d);
+        parent.addView(row);
     }
 
-    private String appLabel(String pkg) {
-        try { return getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg, 0)).toString(); }
-        catch (android.content.pm.PackageManager.NameNotFoundException ignored) { return pkg; }
-    }
-
-    private void chooseApp(String title, Consumer<String> selected) {
-        Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-        Map<String, String> unique = new LinkedHashMap<>();
-        for (ResolveInfo app : getPackageManager().queryIntentActivities(launcher, 0)) {
-            String pkg = app.activityInfo.packageName;
-            if (!pkg.equals(getPackageName()) && WristGestureRules.APPS.equals(WristGestureRules.location(pkg)))
-                unique.putIfAbsent(pkg, app.loadLabel(getPackageManager()).toString());
-        }
-        List<Map.Entry<String, String>> apps = new ArrayList<>(unique.entrySet());
-        apps.sort(Comparator.comparing(Map.Entry::getValue, String.CASE_INSENSITIVE_ORDER));
-        if (apps.isEmpty()) {
-            Toast.makeText(this, "没有可选应用", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        String[] labels = new String[apps.size()];
-        for (int i = 0; i < apps.size(); i++) labels[i] = apps.get(i).getValue();
-        new AlertDialog.Builder(this).setTitle(title).setItems(labels,
-                (dialog, index) -> selected.accept(apps.get(index).getKey())).show();
+    private void actionRow(LinearLayout parent, String text, Runnable click) {
+        TextView v = new TextView(this);
+        v.setText(text);
+        v.setTextSize(13);
+        v.setTextColor(0xFF4EA8FF);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(8), 0, dp(4));
+        v.setLayoutParams(lp);
+        v.setOnClickListener(x -> click.run());
+        parent.addView(v);
     }
 
     private void openAccessibility() {
         startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
     }
 
-    private void updateServiceStatus() {
-        if (serviceStatus == null) return;
-        serviceStatus.setText(WristGestureService.ready() ? "双翻腕服务已连接" : "在无障碍设置中启用“双翻腕控制”");
-    }
+    // ── 给 DetailActivity 调用的静态工具 ──────────────────────────────────────
 
-    private void startPractice() {
-        count = 0;
-        if (!motion.start(sensitivity.getSelectedItemPosition())) {
-            status.setText("传感器无法启动");
-            return;
+    static String gestureName(Gesture g) {
+        switch (g) {
+            case FLICK_DOWN: return "向下甩腕";
+            case FLIP:       return "快速翻腕";
+            default:         return "双向横晃";
         }
-        armed = true;
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        practice.setText("停止练习");
-        sensitivity.setEnabled(false);
-        status.setText("识别 0 次");
-    }
-
-    private void stopPractice(String message) {
-        armed = false;
-        motion.stop();
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        status.setText(message);
-        practice.setText("开始练习");
-        sensitivity.setEnabled(true);
-    }
-
-    @Override protected void onResume() {
-        super.onResume();
-        WristGestureService.setPractice(true);
-        updateServiceStatus();
-    }
-
-    @Override protected void onPause() {
-        if (armed) stopPractice("已退出识别");
-        WristGestureService.setPractice(false);
-        super.onPause();
     }
 }

@@ -26,7 +26,7 @@ public final class LocalVoiceService extends AccessibilityService {
         Log.i("WatchLocalVoice","ready: Breeno app launcher and authenticated Mijia relay");
     }
     public void onAccessibilityEvent(AccessibilityEvent event){
-        if(!enabled || event.getEventTime()<SystemClock.uptimeMillis()-3000)return;
+        if(!enabled || event.getEventTime()<SystemClock.uptimeMillis()-5000)return;
         Snapshot s=snapshot();
         if(s==null || !s.answer || (component(s.query)==null && VoiceCommand.parse(s.query)==null)){candidate="";main.removeCallbacks(commit);return;}
         String next=key(s);

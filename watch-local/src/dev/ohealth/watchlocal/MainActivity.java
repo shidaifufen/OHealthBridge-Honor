@@ -4,6 +4,7 @@ public final class MainActivity extends Activity {
  private TextView info;private boolean watch;
  public void onCreate(Bundle state){super.onCreate(state);watch=getPackageManager().hasSystemFeature("android.hardware.type.watch");if(Build.VERSION.SDK_INT>=31 && checkSelfPermission("android.permission.BLUETOOTH_CONNECT")!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{"android.permission.BLUETOOTH_CONNECT"},4);Pairing.inventory(this);ScrollView scroll=new ScrollView(this);LinearLayout box=new LinearLayout(this);box.setOrientation(1);box.setPadding(36,48,36,48);scroll.addView(box);info=new TextView(this);info.setTextSize(16);box.addView(info);
   if(watch){
+   AccessibilityGuard.ensure(this);
    if(getSharedPreferences("relay",0).getBoolean("navigation_enabled",true))try{startForegroundService(new Intent(this,RelayService.class));}catch(RuntimeException ignored){}
    Button nav=new Button(this);nav.setText("启用导航提醒");nav.setOnClickListener(v->{getSharedPreferences("relay",0).edit().putBoolean("navigation_enabled",true).apply();startForegroundService(new Intent(this,RelayService.class));info.append("\n导航提醒已启用");});box.addView(nav);
    Button stopNav=new Button(this);stopNav.setText("停用导航提醒");stopNav.setOnClickListener(v->{getSharedPreferences("relay",0).edit().putBoolean("navigation_enabled",false).apply();getSharedPreferences("navigation_haptics",0).edit().putBoolean("enabled",false).putBoolean("active",false).apply();stopService(new Intent(this,RelayService.class));info.append("\n导航提醒已停用");});box.addView(stopNav);

@@ -8,6 +8,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Set;
 
+import dev.ohealth.bridge.HookEntry;
 import dev.ohealth.bridge.Xp;
 import io.github.libxposed.api.XposedInterface;
 
@@ -77,9 +78,23 @@ public final class MusicControl {
                 });
             }
             framework.hook(parse).intercept(chain -> {
+                String pkg = (String) chain.getArg(0);
+                // Prevent music apps from ever entering the blacklist in the first place.
+                // This is more robust than removing them after-the-fact because Health may call
+                // parse() multiple times after our initial clear.
+                if (pkg != null && MUSIC_ALLOWLIST.contains(pkg)) {
+                    Xp.log(TAG, "music blacklist blocked for allowlisted pkg=" + pkg);
+                    return null;
+                }
                 Object result = chain.proceed();
+                // After any parse call, also evict video blockers and currently-playing sessions.
                 Object value = field.get(chain.getThisObject());
-                if (value instanceof Set) ((Set<?>) value).clear();
+                if (value instanceof Set) {
+                    refreshLiveMedia();
+                    ((Set<?>) value).removeAll(VIDEO_BLOCKERS);
+                    ((Set<?>) value).removeAll(MUSIC_ALLOWLIST);
+                    ((Set<?>) value).removeAll(liveMedia);
+                }
                 return result;
             });
         } catch (Throwable error) {
@@ -251,17 +266,76 @@ public final class MusicControl {
         }
     }
 
+    // Video apps that are known to block Health's music channel by being added to its blacklist.
+    // We remove only these packages rather than clearing the entire set, so other entries
+    // the user or Health itself added for legitimate reasons are preserved.
+    private static final java.util.Set<String> VIDEO_BLOCKERS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "com.ss.android.ugc.aweme",   // 抖音
+            "tv.danmaku.bili",             // 哔哩哔哩
+            "com.duowan.kiwi",
+            "com.bilibili.app.blue",
+            "com.bilibili.app.in",
+            "com.coloros.video",
+            "com.android.chrome",
+            "com.smile.gifmaker",
+            "com.kuaishou.nebula"
+    ));
+
+    // Music apps that must never appear in Health's blacklist regardless of what Health originally
+    // puts there. Apple Music and other non-OPPO players may end up blacklisted on some builds.
+    private static final java.util.Set<String> MUSIC_ALLOWLIST = new java.util.HashSet<>(java.util.Arrays.asList(
+            "com.apple.android.music",    // Apple Music
+            "com.netease.cloudmusic",     // 网易云音乐
+            "com.tencent.qqmusic",        // QQ音乐
+            "com.kugou.android",          // 酷狗音乐
+            "cn.kuwo.player",             // 酷我音乐
+            "com.spotify.music"           // Spotify
+    ));
+
+    /** Packages holding an active media session right now; refreshed whenever Health rebuilds its blacklist. */
+    private static volatile java.util.Set<String> liveMedia = java.util.Collections.emptySet();
+
+    private static void refreshLiveMedia() {
+        try {
+            android.content.Context ctx = dev.ohealth.bridge.Targets.appContext();
+            if (ctx == null) return;
+            android.media.session.MediaSessionManager sessions =
+                    ctx.getSystemService(android.media.session.MediaSessionManager.class);
+            if (sessions == null) return;
+            android.content.ComponentName listener = new android.content.ComponentName(
+                    HookEntry.TARGET_PKG,
+                    "com.heytap.health.watch.commonnotification.HeytapNotificationListenerService");
+            java.util.Set<String> playing = new java.util.HashSet<>();
+            for (android.media.session.MediaController controller : sessions.getActiveSessions(listener)) {
+                android.media.session.PlaybackState state = controller.getPlaybackState();
+                if (state == null) continue;
+                int s = state.getState();
+                if (s == android.media.session.PlaybackState.STATE_PLAYING
+                        || s == android.media.session.PlaybackState.STATE_BUFFERING
+                        || s == android.media.session.PlaybackState.STATE_PAUSED) {
+                    playing.add(controller.getPackageName());
+                }
+            }
+            liveMedia = playing;
+            dev.ohealth.bridge.fluid.HonorCardFilter.setLiveMedia(playing);
+        } catch (Throwable t) {
+            Xp.log(TAG, "live media refresh unavailable " + t.getClass().getSimpleName());
+        }
+    }
+
     private static void clearKnownBlacklist(Object value, boolean noArgConstructor) {
         if (!(value instanceof Set)) {
             return;
         }
-        Set<?> set = (Set<?>) value;
-        if ((noArgConstructor && !set.isEmpty()) || set.contains("tv.danmaku.bili")
-                || set.contains("com.duowan.kiwi") || set.contains("com.bilibili.app.blue")
-                || set.contains("com.bilibili.app.in") || set.contains("com.coloros.video")
-                || set.contains("com.android.chrome") || set.contains("com.smile.gifmaker")
-                || set.contains("com.kuaishou.nebula")) {
-            set.clear();
-        }
+        @SuppressWarnings("unchecked")
+        Set<Object> set = (Set<Object>) value;
+        refreshLiveMedia();
+        // Always remove video-app entries that block the music channel.
+        set.removeAll(VIDEO_BLOCKERS);
+        // Additionally ensure known music apps are never blacklisted.
+        set.removeAll(MUSIC_ALLOWLIST);
+        // Generic rule: whatever is actually holding a media session right now is exempt too,
+        // so any player the user launches gets its watch music controls without a module update.
+        set.removeAll(liveMedia);
     }
 }

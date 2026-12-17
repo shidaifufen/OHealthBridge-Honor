@@ -4,12 +4,20 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 /** Content-only rules shared by native capsules and notification fallback. */
-final class HonorCardFilter {
+public final class HonorCardFilter {
     private static final Pattern PACKAGE = Pattern.compile("[a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z][a-zA-Z0-9_]*){2,}(?:[ .·…]*|正在运行|运行中)?");
     private static final Pattern DISTANCE_ONLY = Pattern.compile(
             "(?i)[↑⬆\\s·]*(?:直行|继续直行)?\\s*[0-9]+(?:\\.[0-9]+)?\\s*(?:公里|千米|米|km|m)\\s*(?:直行|继续直行)?[↑⬆\\s·]*");
+    /** Packages that currently hold a live system media session. Generic: any player counts. */
+    private static volatile java.util.Set<String> liveMediaPackages = java.util.Collections.emptySet();
+
+    public static void setLiveMedia(java.util.Set<String> packages) {
+        liveMediaPackages = packages == null ? java.util.Collections.emptySet() : packages;
+    }
+
     static boolean music(String key, String pkg, String business) {
         if ("MediaCard".equals(key)) return true;
+        if (pkg != null && liveMediaPackages.contains(pkg)) return true;
         String b = clean(business).toLowerCase(Locale.ROOT);
         if (b.equals("music") || b.equals("media") || b.equals("音乐") || b.equals("音乐播放")) return true;
         return "com.apple.android.music".equals(pkg) || "com.netease.cloudmusic".equals(pkg)

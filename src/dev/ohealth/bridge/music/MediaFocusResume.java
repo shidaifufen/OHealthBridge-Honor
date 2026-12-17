@@ -159,10 +159,37 @@ public final class MediaFocusResume {
     }
 
     private boolean canRestore(int expectedGeneration) {
-        return enabled() && generation == expectedGeneration && foreground.isEmpty()
-                && audio.getMode() == AudioManager.MODE_NORMAL
-                && context.getSystemService(PowerManager.class).isInteractive()
-                && !context.getSystemService(KeyguardManager.class).isDeviceLocked();
+        if (!enabled() || generation != expectedGeneration || !foreground.isEmpty()) return false;
+        if (audio.getMode() != AudioManager.MODE_NORMAL) return false;
+        if (!context.getSystemService(PowerManager.class).isInteractive()) return false;
+        if (context.getSystemService(KeyguardManager.class).isDeviceLocked()) return false;
+        // Do not restore when the video app is still alive in picture-in-picture mode.
+        // Check via reflection so the module compiles against API 35.
+        android.app.ActivityManager am = context.getSystemService(android.app.ActivityManager.class);
+        if (am != null) {
+            try {
+                java.lang.reflect.Field pipField = null;
+                try {
+                    pipField = android.app.ActivityManager.RunningTaskInfo.class.getField("pictureInPictureParams");
+                } catch (NoSuchFieldException ignored) {}
+                for (android.app.ActivityManager.RunningTaskInfo task : am.getRunningTasks(8)) {
+                    if (!task.isRunning || task.topActivity == null) continue;
+                    if (!MediaFocusResume.supports(task.topActivity.getPackageName())) continue;
+                    if (pipField != null) {
+                        try {
+                            Object params = pipField.get(task);
+                            if (params != null) {
+                                boolean autoEnter = (Boolean) params.getClass()
+                                        .getMethod("isAutoEnterEnabled").invoke(params);
+                                if (autoEnter) return false;
+                            }
+                        } catch (IllegalAccessException | NoSuchMethodException
+                                | java.lang.reflect.InvocationTargetException ignored) {}
+                    }
+                }
+            } catch (RuntimeException ignored) {}
+        }
+        return true;
     }
 
     private void releaseAndResume(String pkg, MediaSession.Token previous, int expectedGeneration) {
@@ -194,6 +221,7 @@ public final class MediaFocusResume {
         for (MediaController controller : controllers) playing |= playing(controller.getPlaybackState());
         if (playing) {
             if (attempt < 3) main.postDelayed(() -> restore(previous, expectedGeneration, attempt + 1), 400);
+            else Xp.log(TAG, "video session still holds playback, music resume abandoned");
         } else {
             paused.getTransportControls().play();
             Xp.log(TAG, "video focus released, previous session play requested");

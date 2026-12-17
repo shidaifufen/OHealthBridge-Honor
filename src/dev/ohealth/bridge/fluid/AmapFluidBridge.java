@@ -1245,7 +1245,8 @@ public final class AmapFluidBridge {
                 .addText("B1", nav.title)
                 .addText("C1", detail)
                 .addText("C2", detail)
-                .addImage("A1", logo, false)
+                // A1 is the collapsed (island) icon: show turn arrow when available, fall back to logo.
+                .addImage("A1", turnIcon != null ? turnIcon : logo, false)
                 .addImage("A", turnIcon, false)
                 .addImage("D1", turnIcon, false)
                 .setGradient(0xff25334a, 0xff0c1016);
@@ -1458,7 +1459,7 @@ public final class AmapFluidBridge {
 
     static final class NavigationText {
         private static final Pattern DIRECTION = Pattern.compile(
-                "向右转|向左转|右转|左转|向右|向左|掉头|调头|直行");
+                "向右转|向左转|右转|左转|向右|向左|掉头|调头|直行|左前方|右前方|靠左|靠右|环岛");
         private static final Pattern DISTANCE = Pattern.compile(
                 "[0-9]+(?:\\.[0-9]+)?\\s*(?:公里|千米|米|km|m)", Pattern.CASE_INSENSITIVE);
 
@@ -1540,38 +1541,38 @@ public final class AmapFluidBridge {
 
         static String compactSummary(String ticker, String title) {
             String summary = ticker.isEmpty() || "高德地图".equals(ticker) ? title : ticker;
-            Matcher distance = DISTANCE.matcher(summary);
-            if (distance.find()) {
-                return distance.group().replace(" ", "");
-            }
-            distance = DISTANCE.matcher(title);
-            if (distance.find()) {
-                return distance.group().replace(" ", "");
-            }
-            Matcher direction = DIRECTION.matcher(summary);
-            if (!direction.find()) {
-                direction = DIRECTION.matcher(title);
-                if (!direction.find()) {
-                    return summary;
-                }
-            }
+            // Extract distance and direction independently, then combine them so neither is lost.
+            String dist = extractDistance(summary);
+            if (dist.isEmpty()) dist = extractDistance(title);
+            String dir = extractDirection(summary);
+            if (dir.isEmpty()) dir = extractDirection(title);
+            if (!dist.isEmpty() && !dir.isEmpty()) return dist + dir;
+            if (!dist.isEmpty()) return dist;
+            if (!dir.isEmpty()) return dir;
+            return summary;
+        }
 
-            switch (direction.group()) {
-                case "向右转":
-                case "向右":
-                case "右转":
-                    return "右转";
-                case "向左转":
-                case "向左":
-                case "左转":
-                    return "左转";
-                case "掉头":
-                case "调头":
-                    return "掉头";
-                case "直行":
-                    return "直行";
-                default:
-                    return summary;
+        /** Returns the first distance token (e.g. "285米", "1.2公里") or empty string. */
+        private static String extractDistance(String text) {
+            Matcher m = DISTANCE.matcher(text);
+            return m.find() ? m.group().replace(" ", "") : "";
+        }
+
+        /** Returns a short canonical direction word or empty string. */
+        private static String extractDirection(String text) {
+            Matcher m = DIRECTION.matcher(text);
+            if (!m.find()) return "";
+            switch (m.group()) {
+                case "向右转": case "向右": case "右转": return "右转";
+                case "向左转": case "向左": case "左转": return "左转";
+                case "掉头": case "调头": return "掉头";
+                case "直行": return "直行";
+                case "左前方": return "左前方";
+                case "右前方": return "右前方";
+                case "靠左": return "靠左";
+                case "靠右": return "靠右";
+                case "环岛": return "环岛";
+                default: return m.group();
             }
         }
 

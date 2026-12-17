@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.ohealth.watchlocal" android:versionCode="8" android:versionName="0.8">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.ohealth.watchlocal" android:versionCode="18" android:versionName="0.18">
 <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28"/>
 <uses-permission android:name="android.permission.BLUETOOTH"/><uses-permission android:name="android.permission.BLUETOOTH_ADMIN"/>
 <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/><uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
@@ -7,6 +7,7 @@
 <uses-permission android:name="android.permission.VIBRATE"/>
 <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
 <uses-permission android:name="dev.ohealth.bridge.permission.WATCH_VOICE"/>
+<uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"/>
 <queries>
     <package android:name="dev.ohealth.bridge"/>
     <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
@@ -17,6 +18,7 @@
 <receiver android:name=".BootReceiver" android:exported="false"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter></receiver>
 <activity android:name=".ResultActivity" android:exported="false" android:launchMode="singleTop"/>
 <activity android:name=".WristGestureActivity" android:exported="false"/>
+<activity android:name=".WristGestureDetailActivity" android:exported="false"/>
 <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
 <service android:name=".LocalVoiceService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true" android:label="小布本地应用桥"><intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter><meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility"/></service>
 <service android:name=".WristGestureService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true" android:label="@string/wrist_gesture_service"><intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter><meta-data android:name="android.accessibilityservice" android:resource="@xml/wrist_gesture_accessibility"/></service>

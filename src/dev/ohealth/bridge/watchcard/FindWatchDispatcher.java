@@ -88,12 +88,25 @@ public final class FindWatchDispatcher {
                 } catch (Throwable ignored) {
                 }
                 if (sBg != null) {
-                    sBg.postDelayed(this, 10000L);
+                    // The broadcast receiver is the primary path; this poll is only a fallback.
+                    // Polling every 10 s with the screen off woke the module ~440 times a day and
+                    // kept Honor's freezer cycling the module and Health.
+                    sBg.postDelayed(this, interactive() ? 10000L : 120000L);
                 }
             }
         }, 10000L);
 
         Log.i(TAG, "FindWatchDispatcher installed proc=" + processName);
+    }
+
+    static boolean interactive() {
+        Context ctx = WatchState.context();
+        try {
+            android.os.PowerManager power = ctx == null ? null : ctx.getSystemService(android.os.PowerManager.class);
+            return power == null || power.isInteractive();
+        } catch (Throwable ignored) {
+            return true;
+        }
     }
 
     private static void registerReceiver(Context ctx) {

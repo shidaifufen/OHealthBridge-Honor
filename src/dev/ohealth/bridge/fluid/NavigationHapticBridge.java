@@ -14,17 +14,20 @@ final class NavigationHapticBridge {
   HonorFluidPolicy policy=HonorFluidPolicy.get(c);
   android.content.SharedPreferences session=c.getSharedPreferences("ohealth_navigation_haptic_session",0);
   if(!restored){restored=true;long age=System.currentTimeMillis()-session.getLong("at",0);active=age>=0&&age<12*60*60_000L&&session.getBoolean("active",false);}
-  if(kind.equals("end")&&!active)return;
+  // Always persist active state changes so the next session start is reliable.
   boolean changed=active!=nextActive;active=nextActive;
-  if(!policy.navigationVibration()&&!kind.equals("settings")){if(changed)session.edit().putBoolean("active",active).putLong("at",System.currentTimeMillis()).apply();return;}
+  if(changed)session.edit().putBoolean("active",active).putLong("at",System.currentTimeMillis()).apply();
+  if(kind.equals("end")&&!changed&&!nextActive)return; // already inactive, nothing to send
+  if(!policy.navigationVibration()&&!kind.equals("settings")){return;}
   long now=SystemClock.elapsedRealtime();String fingerprint=kind+"|"+key+"|"+nextActive+"|"+policy.navigationStrength()+"|"+policy.navigationVibration();
   synchronized(seen){
    seen.entrySet().removeIf(e->now-e.getValue()>10000);
    if(!changed&&now-seen.getOrDefault(fingerprint,-10000L)<2000)return;
+   // For "state" refreshes throttle to 30 s, but never throttle genuine state changes.
    if(kind.equals("state")&&!changed&&now-lastState<30000)return;
-   seen.put(fingerprint,now);if(kind.equals("state"))lastState=now;active=nextActive;
+   seen.put(fingerprint,now);if(kind.equals("state"))lastState=now;
   }
-  session.edit().putBoolean("active",active).putLong("at",System.currentTimeMillis()).apply();
+  if(!changed)session.edit().putBoolean("active",active).putLong("at",System.currentTimeMillis()).apply();
   try{
    String payload=new JSONObject().put("kind",kind).put("key",key.length()>120?key.substring(0,120):key)
     .put("enabled",policy.enabled()&&policy.navigationVibration()).put("strength",policy.navigationStrength())

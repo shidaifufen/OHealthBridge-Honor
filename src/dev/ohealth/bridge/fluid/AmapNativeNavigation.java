@@ -38,10 +38,15 @@ final class AmapNativeNavigation {
     }
     private static String clean(String value) { return HonorCapsuleSource.text(value); }
     private static String turn(String icon) {
-        if (icon.contains("turn_left_diagonal")) return "左前方";
-        if (icon.contains("turn_right_diagonal")) return "右前方";
-        if (icon.contains("turn_left")) return "左转";
-        if (icon.contains("turn_right")) return "右转";
+        if (icon.contains("turn_left_diagonal") || icon.contains("turn_sl"))  return "左前方";
+        if (icon.contains("turn_right_diagonal") || icon.contains("turn_sr")) return "右前方";
+        if (icon.contains("turn_left"))   return "左转";
+        if (icon.contains("turn_right"))  return "右转";
+        if (icon.contains("uturn") || icon.contains("u_turn") || icon.contains("turn_around")) return "掉头";
+        if (icon.contains("straight") || icon.contains("go_straight") || icon.contains("forward")) return "直行";
+        if (icon.contains("merge_left") || icon.contains("keep_left"))  return "靠左";
+        if (icon.contains("merge_right") || icon.contains("keep_right")) return "靠右";
+        if (icon.contains("roundabout")) return "环岛";
         return "";
     }
 }

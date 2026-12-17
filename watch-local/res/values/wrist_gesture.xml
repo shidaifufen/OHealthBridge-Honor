@@ -1,4 +1,4 @@
 <resources>
-    <string name="wrist_gesture_service">双翻腕控制</string>
-    <string name="wrist_gesture_accessibility_description">亮屏解锁时执行选定的双翻腕动作，如返回或回表盘。</string>
+    <string name="wrist_gesture_service">手腕横向晃动控制</string>
+    <string name="wrist_gesture_accessibility_description">亮屏解锁时执行选定的双向横晃动作，如返回或回表盘；在通知页双指互捏可翻到下一页。只读取通知页列表位置用于翻页，不读取或保存通知内容。</string>
 </resources>

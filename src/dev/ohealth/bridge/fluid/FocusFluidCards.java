@@ -535,11 +535,23 @@ final class FocusFluidCards {
         }
         String[] fallback = {
                 "com.baidu.BaiduMap", "com.autonavi.minimap",
-                "com.sdu.didi.psnger", "com.jingyao.easybike",
+                // ride-hailing
+                "com.sdu.didi.psnger", "com.didichuxing.travelservice",
+                "com.jingyao.easybike", "com.qingbike.user",
+                "com.meituan.bicycle", "com.amap.android.taxi",
+                "com.ctrip.taxi", "com.firstautomotive.user",
+                // delivery / express
                 "me.ele", "com.sankuai.meituan", "com.sankuai.meituan.takeoutnew",
+                "com.pupumall.customer",
+                "com.jingdong.app.mall", "com.jd.jrapp", "com.jingdong.pdl",
+                "com.taobao.taobao",
+                "com.cainiao.wireless", "com.cainiao.cnmip",
+                "com.sf.activity",
+                // travel
                 "com.MobileTicket", "com.crgt.ilife", "com.umetrip.android.msky.app",
-                "com.jingdong.app.mall", "com.taobao.taobao", "com.eg.android.AlipayGphone",
-                "com.pupumall.customer", "com.taobao.movie.android", "cn.damai",
+                // misc
+                "com.eg.android.AlipayGphone",
+                "com.taobao.movie.android", "cn.damai",
         };
         set.addAll(Arrays.asList(fallback));
         set.remove(Config.TARGET_PKG);

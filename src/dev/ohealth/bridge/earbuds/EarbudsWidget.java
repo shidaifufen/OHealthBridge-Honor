@@ -23,7 +23,15 @@ public final class EarbudsWidget extends AppWidgetProvider {
     static int res(Context c,String type,String n){return c.getResources().getIdentifier(n,type,c.getPackageName());}
     static int id(Context c,String n){return res(c,"id",n);}
     public void onUpdate(Context c,AppWidgetManager m,int[]ids){refresh(c);request(c,"refresh",-1);}
-    public void onAppWidgetOptionsChanged(Context c,AppWidgetManager m,int widgetId,Bundle options){updateWidget(c,m,widgetId,options);}
+    private static long lastOptionsChangeMs;
+    public void onAppWidgetOptionsChanged(Context c,AppWidgetManager m,int widgetId,Bundle options){
+        // The launcher fires this repeatedly during slide-to-home animations; debounce to avoid
+        // flickering from rapid RemoteViews rebuilds while the transition is in flight.
+        long now=android.os.SystemClock.uptimeMillis();
+        if(now-lastOptionsChangeMs<120){lastOptionsChangeMs=now;return;}
+        lastOptionsChangeMs=now;
+        updateWidget(c,m,widgetId,options);
+    }
     private static void updateWidget(Context c,AppWidgetManager m,int widgetId,Bundle options){
         m.updateAppWidget(widgetId,dev.ohealth.bridge.widget.ResponsiveWidget.render(c,options,
                 (w,h)->view(c,false,true,dev.ohealth.bridge.widget.ResponsiveWidget.earbudLayout(w,h))));
@@ -35,6 +43,15 @@ public final class EarbudsWidget extends AppWidgetProvider {
                 int next = EarbudCycle.next(current.optInt("mode", -1), cycleMask(c) & current.optInt("mode_mask", 0));
                 if (next >= 0) request(c, "mode", next);
             }
+            return;
+        }
+        // Expand the notification row when the user taps the collapsed content area.
+        // The SystemUI hook handles MagicOS; this fallback opens the settings page instead.
+        if (ACTION_EXPAND.equals(i.getAction())) {
+            try {
+                c.startActivity(new android.content.Intent(c, EarbudsActivity.class)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (RuntimeException ignored) {}
             return;
         }
         if("dev.ohealth.bridge.EARBUD_MODE".equals(i.getAction())){
