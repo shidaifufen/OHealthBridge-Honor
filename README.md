@@ -34,6 +34,8 @@
 | 鼾声录音 | 睡眠模式／实际入睡两种触发；后者待真实睡眠验收 |
 | 手机安装手表应用 | APK 选择与分享、批量安装、连接释放、地址同步；仅完整 APK |
 
+只需要耳机控制时，可以单独安装 [MagicToAirPods](https://github.com/shidaifufen/magic_to_Airpods/releases)。独立版带原生耳机电量、降噪模式和通知循环，也保留 LibrePods 三档组件。
+
 **仍待验收**：导航结束、暂停和断连等完整周期；修正后的实际入睡录音；表盘手势的全部实物动作；不同 AP 切换及全天耗电对照。手机场景同步到原生智感任务窗尚未接通。AirPods Pro 3 未进行实物回归。追客数据源开发暂停。付费表盘授权不作修改。
 
 本版通过项和待验收场景见 [honor.40 与表端 0.47 发布说明](docs/HONOR40_REPORT.md)。历史结果见 [honor.24 验收报告](docs/HONOR24_REPORT.md)。
