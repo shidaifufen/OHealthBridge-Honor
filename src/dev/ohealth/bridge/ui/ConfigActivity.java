@@ -253,6 +253,10 @@ public class ConfigActivity extends Activity {
                         draftValues.putBoolean(Config.MUSIC_KEY, checked);
                     }
                 }));
+        Miuix.addDivider(this, cardFn);
+        cardFn.addView(homeSwitchRow("♫", "手表音乐页显示歌词", "有逐行歌词时在歌名位置显示当前一句",
+                draftValues.getBoolean(Config.WATCH_LYRICS_KEY, uiPrefs.getBoolean(Config.WATCH_LYRICS_KEY, true)),
+                checked -> draftValues.putBoolean(Config.WATCH_LYRICS_KEY, checked)));
         final LinearLayout audioSubContainer = new LinearLayout(this);
         audioSubContainer.setOrientation(LinearLayout.VERTICAL);
         audioSubContainer.setVisibility(vAudioBridge[0] ? View.VISIBLE : View.GONE);
@@ -507,7 +511,9 @@ public class ConfigActivity extends Activity {
             public void onClick(View v) {
                 saveConfigToHealth(vEnabled[0], vDnd[0], alarmSwitch.isChecked(),
                         vAny[0], vRoot[0], editPkgs.getText().toString().trim(), vFocus[0],
-                        vCamera[0], vBattery[0], vMusic[0], vAudioBridge[0], vAudioPreferPhone[0],
+                        vCamera[0], vBattery[0], vMusic[0],
+                        draftValues.getBoolean(Config.WATCH_LYRICS_KEY, uiPrefs.getBoolean(Config.WATCH_LYRICS_KEY, true)),
+                        vAudioBridge[0], vAudioPreferPhone[0],
                         vWatchCard[0]);
             }
         });
@@ -613,7 +619,7 @@ public class ConfigActivity extends Activity {
 
     private void saveConfigToHealth(boolean enabled, boolean dnd, boolean alarm,
                                     boolean anyPkg, boolean root, String pkgs, boolean fluidSync,
-                                    boolean camera, boolean battery, boolean music,
+                                    boolean camera, boolean battery, boolean music, boolean watchLyrics,
                                     boolean audioBridge, boolean audioPreferPhone,
                                     boolean watchCard) {
         boolean updateAlarm = alarmEdited;
@@ -633,6 +639,7 @@ public class ConfigActivity extends Activity {
         x.append("    <boolean name=\"").append(Config.BATTERY_KEY).append("\" value=\"").append(battery).append("\" />\n");
         x.append("    <string name=\"battery_generation\">BATTERY_GENERATION</string>\n");
         x.append("    <boolean name=\"").append(Config.MUSIC_KEY).append("\" value=\"").append(music).append("\" />\n");
+        x.append("    <boolean name=\"").append(Config.WATCH_LYRICS_KEY).append("\" value=\"").append(watchLyrics).append("\" />\n");
         x.append("    <boolean name=\"").append(Config.AUDIO_BRIDGE_KEY).append("\" value=\"").append(audioBridge).append("\" />\n");
         x.append("    <boolean name=\"").append(Config.AUDIO_PREFER_PHONE_KEY).append("\" value=\"").append(audioBridge && audioPreferPhone).append("\" />\n");
         x.append("    <boolean name=\"").append(Config.WATCH_CARD_KEY).append("\" value=\"").append(watchCard).append("\" />\n");
@@ -779,6 +786,7 @@ public class ConfigActivity extends Activity {
                         .putBoolean(Config.BATTERY_KEY, battery)
                         .putString("battery_generation", generation)
                         .putBoolean(Config.MUSIC_KEY, music)
+                        .putBoolean(Config.WATCH_LYRICS_KEY, watchLyrics)
                         .putBoolean(Config.AUDIO_BRIDGE_KEY, audioBridge)
                         .putBoolean(Config.AUDIO_PREFER_PHONE_KEY, audioPreferPhone)
                         .putBoolean(Config.WATCH_CARD_KEY, watchCard)

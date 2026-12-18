@@ -69,7 +69,7 @@ public final class AmapFluidBridge {
     private boolean cleanupSubmitted;
     private boolean startupReconciled;
     private String transitSourcePackage = AMAP;
-    private final java.util.Set<String> transitAlerts = new java.util.LinkedHashSet<>();
+    private final TransitAlerts transitAlerts = new TransitAlerts();
     private String activeKey;
     private String lastTitle;
     private String lastDetail;
@@ -361,6 +361,7 @@ public final class AmapFluidBridge {
                     AmapSceneData notice = new AmapSceneData(AmapSceneSource.TRANSIT, false,
                             event.title, event.body, -1, -1, -1, null, "", current.trip.transitIndex);
                     notice.sourcePackage = event.sourcePackage;
+                    notice.replay = event.replay;
                     alertTransit(notice, FluidTemplateRouter.buildPublicTransit(AMAP, event.title, event.body, null));
                 }
             } catch (RuntimeException e) { recordFocusFailure(e); }
@@ -500,6 +501,12 @@ public final class AmapFluidBridge {
                 previous.notificationKey = notificationKey;
             }
             previous.updated = sentTripTime;
+            if (id == TRANSIT_CARD_ID && !trip.replay && honorPolicy != null && honorPolicy.navigationVibration()) {
+                FluidTemplateSpec same = FluidTemplateRouter.buildStructuredTransit(trip, null);
+                if (same == null) same = FluidTemplateRouter.buildPublicTransit(AMAP, trip.title, trip.body, null,
+                        trip.transitNodes, trip.transitIndex);
+                alertTransit(trip, same);
+            }
             return;
         }
         byte[] logo = readAppIcon();
@@ -560,9 +567,8 @@ public final class AmapFluidBridge {
         boolean pulsed = id == TRANSIT_CARD_ID && alertTransit(trip, spec);
         if (!pulsed && id == TRANSIT_CARD_ID && previous != null && !trip.replay
                 && honorPolicy != null && honorPolicy.navigationVibration()
-                && transitLegArrived(previous.trip, trip) && transitAlerts.add("arrived|" + previous.trip.transitIndex)) {
-            NavigationHapticBridge.emit(Targets.appContext(), "transit", "arrived|" + previous.trip.transitIndex, true);
-            pulsed = true;
+                && transitLegArrived(previous.trip, trip)) {
+            pulsed = emitTransit("arrived|" + previous.trip.transitIndex, false);
         }
         if (id == TRANSIT_CARD_ID && honorPolicy != null && !trip.replay && !pulsed) {
             NavigationHapticBridge.emit(Targets.appContext(), "state", "navigation", true);
@@ -590,15 +596,14 @@ public final class AmapFluidBridge {
 
     private boolean alertTransit(AmapSceneData trip, FluidTemplateSpec spec) {
         if (honorPolicy == null || !honorPolicy.allows(trip.sourcePackage) || !honorPolicy.navigationVibration()) return false;
-        String milestone = transitMilestone(trip, spec);
-        if (!milestone.isEmpty() && transitAlerts.add(milestone)) {
-            if (transitAlerts.size() > 32) transitAlerts.remove(transitAlerts.iterator().next());
-            if (!trip.replay) {
-                NavigationHapticBridge.emit(Targets.appContext(), "transit", milestone, true);
-                return true;
-            }
-        }
-        return false;
+        return emitTransit(transitMilestone(trip, spec), trip.replay);
+    }
+
+    private boolean emitTransit(String key, boolean replay) {
+        Object token = transitAlerts.reserve(key, replay);
+        if (token == null) return false;
+        NavigationHapticBridge.emitTransit(Targets.appContext(), key, () -> transitAlerts.failed(key, token));
+        return true;
     }
 
     static String transitMilestone(AmapSceneData trip, FluidTemplateSpec spec) {
@@ -606,19 +611,8 @@ public final class AmapFluidBridge {
         String title = model == null ? trip.title : model.optString("heading");
         String state = model == null ? "" : model.optString("state");
         String eta = model == null ? trip.title + " " + trip.body : model.optString("eta") + " " + model.optString("detail");
-        int minutes = TransitWatchText.arrivalMinutes(eta);
-        int stops = FluidTemplateRouter.extractStopsLeft(title);
-        String kind = "";
-        if (title.contains("本站") || title.contains("已到站") || title.contains("请下车")) kind = "arrived";
-        else if (stops <= 2 && (title.contains("换乘") && !title.contains("步行") || state.equals("transfer"))) {
-            kind = "transfer";
-        }
-        else if (stops <= 2 && (title.contains("下车") || state.equals("alight"))) {
-            kind = stops == 2 ? "alight-2"
-                    : stops == 1 || title.contains("下一站") ? "alight-1" : "alight";
-        } else if ((state.equals("wait") || model == null && "realtime-vehicle".equals(spec.sceneName))
-                && (TransitWatchText.imminentArrival(eta) || minutes >= 0 && minutes <= 2)) kind = "vehicle-near";
-        else if (model == null && (spec.stateFingerprint == 8101 || spec.stateFingerprint == 8102
+        String kind = TransitAlerts.kind(title, state, eta, model == null && "realtime-vehicle".equals(spec.sceneName));
+        if (kind.isEmpty() && model == null && (spec.stateFingerprint == 8101 || spec.stateFingerprint == 8102
                 || spec.stateFingerprint == 8200)) kind = "stage-" + spec.stateFingerprint;
         return kind.isEmpty() ? "" : kind + "|" + trip.transitIndex;
     }

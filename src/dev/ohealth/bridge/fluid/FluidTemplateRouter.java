@@ -81,10 +81,6 @@ final class FluidTemplateRouter {
     private static final Pattern TRANSFER_STATION_PATTERN = Pattern.compile(
             "(?:在|至|到)\\s*([\\u4e00-\\u9fa5A-Za-z0-9]{2,10}?)(?:站)?\\s*(?:换乘|转乘)");
 
-    private static final Pattern STOPS_LEFT_PATTERN = Pattern.compile(
-            "(?:还有|距离下车|距下车|距离目的地|距目的地|距|剩余|剩|还差|再坐)\\s*([0-9]{1,2}|[一二两三四五六七八九十])\\s*站"
-                    + "|([0-9]{1,2}|[一二两三四五六七八九十])\\s*站(?:后下车|后换乘|下车|换乘|到达|到站)");
-
     private static final Pattern NEXT_STATION_PATTERN = Pattern.compile(
             "(?:下一站|即将到达|到达|当前站)[：:\\s]*([\\u4e00-\\u9fa5A-Za-z0-9]{2,10})");
     private static final Pattern AMAP_CURRENT_STATION = Pattern.compile(
@@ -1750,26 +1746,7 @@ final class FluidTemplateRouter {
 
     /** 提取公交/地铁剩余站数；未匹配返回 -1。 */
     static int extractStopsLeft(String text) {
-        if (text == null || text.isEmpty()) {
-            return -1;
-        }
-        final Matcher m = STOPS_LEFT_PATTERN.matcher(text);
-        if (!m.find()) {
-            return -1;
-        }
-        String token = m.group(1);
-        if (token == null || token.isEmpty()) {
-            token = m.group(2);
-        }
-        if (token == null || token.isEmpty()) {
-            return -1;
-        }
-        if ("两".equals(token)) {
-            return 2;
-        }
-        int digit = "零一二三四五六七八九十".indexOf(token);
-        if (digit >= 0) return digit;
-        return safeInt(token, -1);
+        return TransitAlerts.stops(text);
     }
 
     private static void applyGenericTransitFlow(FluidTemplateSpec spec,

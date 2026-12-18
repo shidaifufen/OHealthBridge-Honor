@@ -92,12 +92,16 @@ def watch(edition, provisioning=False):
         permissions.update(("BLUETOOTH", "BLUETOOTH_ADMIN", "BLUETOOTH_CONNECT", "FOREGROUND_SERVICE",
                             "POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED", "WAKE_LOCK"))
     if voice:
-        components.update((".ResultActivity", ".LocalVoiceService"))
-    if nav:
+        components.update((".ResultActivity", ".LocalVoiceService", ".CompanionCallService"))
+    if nav or voice:
         components.add(".WatchRelayProvider")
     if gestures:
         components.update((".WristGestureActivity", ".WristBindingPickerActivity",
                            ".WristGestureDetailActivity", ".WristGestureTuningActivity", ".WristGestureService"))
+    if voice:
+        permissions.update(("MANAGE_OWN_CALLS", "FOREGROUND_SERVICE_PHONE_CALL"))
+    if voice or nav:
+        permissions.add("FOREGROUND_SERVICE_CONNECTED_DEVICE")
     if nav or gestures:
         permissions.add("VIBRATE")
     retain(app, components)

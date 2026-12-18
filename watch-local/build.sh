@@ -26,7 +26,7 @@ mkdir -p "$BUILD/classes" "$BUILD/dex"
 if [ "$EDITION" = gestures ]; then
     find "$ROOT/src" \( -name 'Wrist*.java' -o -name 'Gesture*.java' -o -name McuPinch.java -o -name WatchPage.java \) > "$BUILD/sources.txt"
 else
-    find "$ROOT/src" -name '*.java' > "$BUILD/sources.txt"
+    find "$ROOT/src" "$MODULE/shared/src" -name '*.java' > "$BUILD/sources.txt"
 fi
 javac -encoding UTF-8 --release 8 -cp "$AJAR" -d "$BUILD/classes" @"$BUILD/sources.txt"
 (cd "$BUILD/classes" && find "$PWD" -name '*.class') > "$BUILD/classes.txt"

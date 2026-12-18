@@ -4,12 +4,20 @@ import android.content.Context;import android.net.Uri;import android.os.*;import
 
 /** Bounded event delivery; no timers or network scan while navigation is idle. */
 final class NavigationHapticBridge {
- private static final ThreadPoolExecutor jobs=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(8),new ThreadPoolExecutor.DiscardOldestPolicy());
+ private static final ThreadPoolExecutor jobs=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(8),new ThreadPoolExecutor.AbortPolicy());
  private static final Map<String,Long> seen=new HashMap<>();
  private static boolean active;
  private static boolean restored;
  private static long lastState;
- static synchronized void emit(Context c,String kind,String key,boolean nextActive){
+ static void emit(Context c,String kind,String key,boolean nextActive){
+  enqueue(c,kind,key,nextActive,()->{});
+ }
+ static void emitTransit(Context c,String key,Runnable failed){
+  enqueue(c,"transit",key,true,failed);
+ }
+ private static synchronized void enqueue(Context c,String kind,String key,boolean nextActive,Runnable failed){
+  boolean queued=false;
+  try {
   if(c==null||!"HONOR".equalsIgnoreCase(Build.MANUFACTURER))return;
   HonorFluidPolicy policy=HonorFluidPolicy.get(c);
   android.content.SharedPreferences session=c.getSharedPreferences("ohealth_navigation_haptic_session",0);
@@ -33,14 +41,23 @@ final class NavigationHapticBridge {
     .put("enabled",policy.enabled()&&policy.navigationVibration()).put("strength",policy.navigationStrength())
     .put("active",active).put("at",System.currentTimeMillis()).toString();
    jobs.execute(()->{
-    if(System.currentTimeMillis()-newTime(payload)>15000)return;
+    if(System.currentTimeMillis()-newTime(payload)>15000){
+     failed.run();
+     Xp.log("OHealthBridge.NavHaptic","expired event="+kind);
+     return;
+    }
     Bundle data=new Bundle();data.putString("query",payload);
     try{Bundle result=c.getContentResolver().call(Uri.parse("content://dev.ohealth.bridge.watch.events"),"haptic",null,data);
+     if(result==null||!result.getBoolean("ok"))failed.run();
      Xp.log("OHealthBridge.NavHaptic","event="+kind+" acknowledged="+(result!=null&&result.getBoolean("ok"))
              +" outcome="+(result==null?"no_result":result.getString("message",result.getString("error","unknown"))));
-    }catch(Exception e){Xp.log("OHealthBridge.NavHaptic","event="+kind+" unavailable="+e.getClass().getSimpleName());}
+    }catch(Exception e){failed.run();Xp.log("OHealthBridge.NavHaptic","event="+kind+" unavailable="+e.getClass().getSimpleName());}
    });
-  }catch(Exception ignored){}
+   queued=true;
+  }catch(Exception error){
+   Xp.log("OHealthBridge.NavHaptic","enqueue_failed event="+kind+" "+error.getClass().getSimpleName());
+  }
+  }finally{if(!queued)failed.run();}
  }
  private static long newTime(String json){try{return new JSONObject(json).optLong("at");}catch(Exception e){return 0;}}
  static void settings(Context c){emit(c,"settings","settings",active);}

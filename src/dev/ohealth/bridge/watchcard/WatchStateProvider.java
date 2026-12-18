@@ -29,6 +29,34 @@ public class WatchStateProvider extends ContentProvider {
     private static final Object LOCK = new Object();
 
     private SharedPreferences prefs;
+    private final RelayRecoveryGate recovery = new RelayRecoveryGate();
+
+    // Piggyback on a real Health update. No alarm, polling loop or request to a household device.
+    private void recoverVoiceRelay() {
+        final Context context = getContext();
+        if (context == null || !recovery.begin(android.os.SystemClock.elapsedRealtime())) return;
+        new Thread(() -> {
+            try {
+                android.content.pm.PackageManager pm = context.getPackageManager();
+                // A forwarding-only phone edition must never start voice services.
+                if (pm.resolveContentProvider("dev.ohealth.bridge.watch.voice", 0) == null) return;
+                String companion = "dev.ohealth.watchlocal";
+                android.content.pm.ApplicationInfo app = pm.getApplicationInfo(companion, 0);
+                if (!app.enabled || (app.flags & android.content.pm.ApplicationInfo.FLAG_STOPPED) != 0
+                        || pm.checkSignatures(context.getPackageName(), companion)
+                        != android.content.pm.PackageManager.SIGNATURE_MATCH) return;
+                Bundle state = context.getContentResolver().call(Uri.parse("content://dev.ohealth.watchlocal.relay"),
+                        "ensureVoiceListener", null, null);
+                if (state != null && state.getBoolean("enabled") && !state.getBoolean("listening"))
+                    Log.i(TAG, "voice_listener_recovery_requested");
+            } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException unavailable) {
+                // Companion is optional and older builds do not implement this method.
+                Log.d(TAG, "voice_listener_unavailable " + unavailable.getClass().getSimpleName());
+            } finally {
+                recovery.finish();
+            }
+        }, "WatchRelayRecovery").start();
+    }
 
     @Override
     public boolean onCreate() {
@@ -78,10 +106,12 @@ public class WatchStateProvider extends ContentProvider {
                 }
                 prefs.edit().putString(PREFIX + mac,
                         pct + ":" + System.currentTimeMillis() + ":" + safeModel).apply();
+                recoverVoiceRelay();
                 out.putBoolean("ok", true);
                 return out;
             }
             if ("markOffline".equals(method)) {
+                recovery.offline();
                 SharedPreferences.Editor ed = prefs.edit();
                 for (String m : macList()) {
                     String existing = prefs.getString(PREFIX + m, "");

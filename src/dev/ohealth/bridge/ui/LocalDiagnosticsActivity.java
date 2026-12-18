@@ -2,6 +2,7 @@ package dev.ohealth.bridge.ui;
 
 import android.app.Activity;
 import android.content.ComponentName;
+import android.content.ContentProviderClient;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
@@ -16,6 +17,7 @@ import android.widget.TextView;
 import com.mioppo.watchcam.bridge.CameraBackend;
 import com.mioppo.watchcam.bridge.HonorCameraClient;
 import dev.ohealth.bridge.fluid.StandardNotificationChecks;
+import dev.ohealth.bridge.mijia.MijiaDirect;
 
 /** Manual, local diagnostics. It does not capture photographs, call, or send watch notifications. */
 public final class LocalDiagnosticsActivity extends Activity implements CameraBackend.Listener {
@@ -57,20 +59,29 @@ public final class LocalDiagnosticsActivity extends Activity implements CameraBa
         root.addView(transit);
         Button mijia = new Button(this); mijia.setText("检查 YOYO 米家接口（不执行设备指令）");
         mijia.setOnClickListener(v -> new Thread(() -> {
-            try {
+            try (ContentProviderClient client = MijiaDirect.connect(this)) {
+                if (client == null) {
+                    show(MijiaDirect.unavailable(this)); return;
+                }
                 Bundle options = new Bundle(); options.putString("query", "你好"); options.putBoolean("matchOnly", true);
-                Bundle reply = getContentResolver().call(android.net.Uri.parse("content://io.github.mangi.mijiadirect.provider"),
-                        "mijia_voice", "你好", options);
+                Bundle reply = client.call("mijia_voice", "你好", options);
                 if (reply == null || reply.containsKey("error") || !reply.containsKey("matched")) {
                     show("米家匹配接口未通过，请检查米家直连登录、总开关与作用域"); return;
                 }
-                Bundle roster = getContentResolver().call(android.net.Uri.parse("content://io.github.mangi.mijiadirect.provider"),
-                        "honor_controls_roster", null, null);
+                Bundle roster = client.call("honor_controls_roster", null, null);
                 show(roster != null && roster.getBoolean("ok", false)
                         ? "米家匹配接口通过；已读取 " + roster.getInt("count") + " 台设备。未执行设备指令。YOYO 实际语音执行需另行验收。"
                         : "米家匹配接口通过，设备列表未就绪，请检查登录、家庭筛选和总开关。未执行设备指令。");
-            } catch (Throwable t) { show("米家接口检查失败：" + t); }
+            } catch (SecurityException error) {
+                show("米家直连拒绝访问。请核对当前用户下的原应用版本和 LSPosed 作用域。");
+            } catch (IllegalArgumentException error) {
+                show(MijiaDirect.unavailable(this));
+            } catch (Exception error) {
+                show("米家接口暂时不可用（" + error.getClass().getSimpleName() + "）。打开米家直连后重试。");
+            }
         }, "MijiaMatchOnlyCheck").start()); root.addView(mijia);
+        Button openMijia = new Button(this); openMijia.setText("打开米家直连");
+        openMijia.setOnClickListener(v -> MijiaDirect.open(this)); root.addView(openMijia);
         Button preview = new Button(this); preview.setText("检查荣耀相机取景（15 秒）");
         preview.setOnClickListener(v -> startPreview()); root.addView(preview);
         Button stop = new Button(this); stop.setText("停止取景");

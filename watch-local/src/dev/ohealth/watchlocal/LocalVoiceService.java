@@ -16,23 +16,51 @@ public final class LocalVoiceService extends AccessibilityService {
     private boolean enabled;
     private final java.util.concurrent.atomic.AtomicBoolean busy=new java.util.concurrent.atomic.AtomicBoolean();
     private final java.util.concurrent.ExecutorService jobs=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final Runnable recheck = this::inspect;
+    private String pending = "";
+    private long pendingUntil;
     private static final class Snapshot {String query="";boolean answer;int window;}
     protected void onServiceConnected(){
         enabled=true;
         if (CompanionFeatures.has(this, CompanionFeatures.INSTALL_ENDPOINT)) WatchEndpointSync.start(this);
         if (CompanionFeatures.has(this, CompanionFeatures.NAVIGATION)
-                && getSharedPreferences("relay",0).getBoolean("navigation_enabled",true))
-            try { startForegroundService(new Intent(this,RelayService.class)); }
-            catch(RuntimeException e) { Log.w("WatchLocalVoice","navigation listener unavailable"); }
+                && getSharedPreferences("relay",0).getBoolean("navigation_enabled",true)) {
+            try {
+                if ("watch".equals(Pairing.load(this).role)) startForegroundService(new Intent(this,RelayService.class));
+            } catch (Exception e) { Log.d("WatchLocalVoice","navigation listener waiting for configuration or foreground setup"); }
+        }
         Snapshot baseline=snapshot();
         if(baseline!=null)candidate=key(baseline); // Never replay an existing answer on enabling.
         Log.i("WatchLocalVoice","ready: Breeno app launcher and authenticated Mijia relay");
     }
     public void onAccessibilityEvent(AccessibilityEvent event){
         if(!enabled || event.getEventTime()<SystemClock.uptimeMillis()-5000)return;
+        inspect();
+    }
+
+    private void inspect() {
+        if (!enabled) return;
         Snapshot s=snapshot();
-        if(s==null || !s.answer || (component(s.query)==null && VoiceCommand.parse(s.query)==null)){candidate="";main.removeCallbacks(commit);return;}
+        if (s == null || component(s.query) == null && VoiceCommand.parse(s.query) == null) {
+            candidate = pending = "";
+            main.removeCallbacks(commit);
+            main.removeCallbacks(recheck);
+            return;
+        }
         String next=key(s);
+        if (!s.answer) {
+            if (!next.equals(pending)) {
+                pending = next;
+                pendingUntil = SystemClock.uptimeMillis() + 1800;
+                Log.d("WatchLocalVoice", "recognized relay prefix; awaiting final answer");
+            }
+            main.removeCallbacks(recheck);
+            long remaining = pendingUntil - SystemClock.uptimeMillis();
+            if (remaining > 0) main.postDelayed(recheck, Math.min(140, remaining));
+            return;
+        }
+        main.removeCallbacks(recheck);
+        pending = "";
         if(next.equals(candidate))return;
         candidate=next; main.removeCallbacks(commit);main.postDelayed(commit,300);
     }
@@ -49,6 +77,7 @@ public final class LocalVoiceService extends AccessibilityService {
             }
             handled.put(candidate,now);
             final String requestId=java.util.UUID.randomUUID().toString();
+            Log.i("WatchLocalVoice", "final voice request mode=" + command.mode);
             performGlobalAction(GLOBAL_ACTION_BACK);
             main.postDelayed(()->{
                 if(!enabled){busy.set(false);return;}
@@ -56,7 +85,8 @@ public final class LocalVoiceService extends AccessibilityService {
                 jobs.execute(()->{
                     String message;
                     try{org.json.JSONObject result=RelayClient.request(this,command.query,command.mode,requestId);message=result.optString("message","手机未返回结果");Log.i("WatchLocalVoice","relay completed mode="+command.mode+" matched="+result.optBoolean("matched")+" ok="+result.optBoolean("ok"));}
-                    catch(Exception e){message="未收到手机结果，请检查蓝牙和手机接收端。不会自动重试；若刚才是控制指令，请先检查设备状态。";Log.w("WatchLocalVoice","relay ended: "+e.getClass().getSimpleName());}
+                    catch(RelayClient.NotSubmittedException e){message="指令尚未提交，请检查手机蓝牙转接、配对和后台运行。";Log.w("WatchLocalVoice","relay not submitted");}
+                    catch(Exception e){message="未收到手机执行结果。若是控制指令，请先核对设备状态再重说。";Log.w("WatchLocalVoice","relay ended: "+e.getClass().getSimpleName());}
                     ResultActivity.publish(this,message);busy.set(false);
                 });
             },120);
@@ -79,20 +109,37 @@ public final class LocalVoiceService extends AccessibilityService {
     private static String key(Snapshot s){return s.window+"|"+s.query;}
     private Snapshot snapshot(){
         try{
-            // Use the focused assistant window, never a stale assistant behind another app.
+            AccessibilityNodeInfo active = getRootInActiveWindow();
+            if (active != null) try {
+                Snapshot current = readAssistant(active);
+                if (current != null) return current;
+            } finally { active.recycle(); }
+            // The assistant can become active before the firmware marks it focused.
             for(AccessibilityWindowInfo window:getWindows()){
-                if(!window.isFocused())continue;
+                if(!window.isFocused() && !window.isActive())continue;
                 AccessibilityNodeInfo root=window.getRoot();if(root==null)continue;
                 try{
-                    if(!BREENO.contentEquals(root.getPackageName()))continue;
-                    List<AccessibilityNodeInfo> lists=root.findAccessibilityNodeInfosByViewId(PREFIX+"speech_recycler_view");
-                    Snapshot result=null;
-                    for(AccessibilityNodeInfo list:lists){try{if(list.isVisibleToUser()){Snapshot s=new Snapshot();s.window=window.getId();scan(list,s,0);result=s;}}finally{list.recycle();}}
-                    return result;
+                    Snapshot current = readAssistant(root);
+                    if (current != null) return current;
                 }finally{root.recycle();}
             }
         }catch(RuntimeException e){Log.w("WatchLocalVoice","window temporarily unavailable");}
         return null;
+    }
+    private Snapshot readAssistant(AccessibilityNodeInfo root) {
+        if (!BREENO.contentEquals(root.getPackageName())) return null;
+        Snapshot result = null;
+        for (AccessibilityNodeInfo list : root.findAccessibilityNodeInfosByViewId(PREFIX + "speech_recycler_view")) {
+            try {
+                if (list.isVisibleToUser()) {
+                    Snapshot row = new Snapshot();
+                    row.window = root.getWindowId();
+                    scan(list, row, 0);
+                    if (!row.query.isEmpty()) result = row;
+                }
+            } finally { list.recycle(); }
+        }
+        return result;
     }
     private void scan(AccessibilityNodeInfo node,Snapshot s,int depth){
         if(depth>14 || !node.isVisibleToUser())return;
@@ -102,6 +149,6 @@ public final class LocalVoiceService extends AccessibilityService {
         if((PREFIX+"answer_item_root").equals(id) && !s.query.isEmpty())s.answer=true;
         for(int i=0;i<node.getChildCount();i++){AccessibilityNodeInfo child=node.getChild(i);if(child!=null)try{scan(child,s,depth+1);}finally{child.recycle();}}
     }
-    public void onInterrupt(){main.removeCallbacks(commit);candidate="";}
-    public boolean onUnbind(Intent i){enabled=false;main.removeCallbacks(commit);return super.onUnbind(i);}
+    public void onInterrupt(){main.removeCallbacks(commit);main.removeCallbacks(recheck);candidate=pending="";}
+    public boolean onUnbind(Intent i){enabled=false;onInterrupt();return super.onUnbind(i);}
 }

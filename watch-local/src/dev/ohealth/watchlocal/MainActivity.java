@@ -1,6 +1,21 @@
 package dev.ohealth.watchlocal;
 import android.app.AlertDialog;import android.os.*;import android.content.*;import android.content.pm.PackageManager;import android.provider.Settings;import android.view.View;import android.widget.*;import org.json.*;import java.io.*;import java.nio.charset.StandardCharsets;
 public final class MainActivity extends WatchPage {
+ private TextView relayStatus;
+ private final android.content.SharedPreferences.OnSharedPreferenceChangeListener traceChanged =
+         (prefs,key) -> { if ("listener".equals(key)||"phone".equals(key)||"startup".equals(key)) updateRelayStatus(); };
+ private void updateRelayStatus(){
+  if(relayStatus==null)return;
+  String state=hasPairing(watch?"watch":"phone")?RelayService.status(this,watch):"待配对";
+  SharedPreferences trace=getSharedPreferences("relay_trace",MODE_PRIVATE);
+  long at=trace.getLong("phoneTime",0);
+  String phase=trace.getString("phone","");
+  String event=phase.startsWith("reply:")?(phase.endsWith(":true")?"已应答":"未成功")
+        :phase.startsWith("error:")?"通信失败":phase.startsWith("provider:")?"已收到请求"
+        :"hello-sent".equals(phase)?"已发握手":"已连接";
+  relayStatus.setText((watch?"导航接收 · ":"语音接收 · ")+state+
+    (at==0?"":"\n最近通信 · "+android.text.format.DateFormat.format("MM-dd HH:mm",at)+" · "+event));
+ }
  private TextView info;private boolean watch;
  @Override public void onCreate(Bundle state) {
   super.onCreate(state);
@@ -19,10 +34,10 @@ public final class MainActivity extends WatchPage {
 
   if (watch) {
    if (voice || gestures) AccessibilityGuard.ensure(this);
-   if (navigationEnabled && relay.getBoolean("navigation_enabled", true) && hasPairing("watch")) startNavigation();
    if (endpoint) WatchEndpointSync.start(this);
    LinearLayout features = card(root);
    if (gestures) action(features, "手腕手势 ›", () -> startActivity(new Intent(this, WristGestureActivity.class)));
+   if (endpoint) action(features, "接收 APK ›", () -> startActivity(new Intent(this, ReceiveApkActivity.class)));
    if (endpoint) musicCompatibility(features);
    if (navigationEnabled) {
    Switch navigation = new Switch(this);
@@ -32,11 +47,12 @@ public final class MainActivity extends WatchPage {
    navigation.setChecked(relay.getBoolean("navigation_enabled", true));
    features.addView(navigation);
    navigation.setOnCheckedChangeListener((button, enabled) -> {
+    relay.edit().putBoolean("navigation_enabled", enabled).apply();
     if (enabled && !startNavigation()) {
      button.setChecked(false);
      return;
     }
-    relay.edit().putBoolean("navigation_enabled", enabled).apply();
+    updateRelayStatus();
     if (!enabled) {
      getSharedPreferences("navigation_haptics", MODE_PRIVATE).edit()
              .putBoolean("active", false).apply();
@@ -55,10 +71,18 @@ public final class MainActivity extends WatchPage {
    action(features, "停用蓝牙转接", () -> {
     relay.edit().putBoolean("enabled", false).apply();
     stopService(new Intent(this, RelayService.class));
+    updateRelayStatus();
     showStatus("蓝牙转接已停用");
    });
   }
   LinearLayout diagnostics = card(root);
+  if(watch?navigationEnabled:voice){
+   relayStatus=body(diagnostics,"");
+   action(diagnostics,"刷新联动状态",()->{
+    if(!RelayService.listening())BootReceiver.restore(this,null);
+    updateRelayStatus();
+   });
+  }
   action(diagnostics, "蓝牙联动配对 ›", () -> startActivityForResult(new Intent(this, PairingActivity.class), 5));
   if (voice) action(diagnostics, "检查连接 ›", this::check);
   info = body(diagnostics, "");
@@ -74,9 +98,24 @@ public final class MainActivity extends WatchPage {
            : "向已配对手表发送导航震动。请在 OPPO 健康的流体云设置中启用提醒。");
    if (watch && gestures) body(card(root), "在手腕手势中打开功能并启用专用无障碍服务。");
   }
-  if (voice && !watch && relay.getBoolean("enabled", true)) enable();
   if (voice && getIntent().getBooleanExtra("check_only", false)) check();
   if (getIntent().getBooleanExtra("protocol_check", false)) publishProtocolCheck();
+ }
+
+ @Override protected void onResume() {
+  super.onResume();
+  getSharedPreferences("relay_trace",MODE_PRIVATE).registerOnSharedPreferenceChangeListener(traceChanged);
+  SharedPreferences relay = getSharedPreferences("relay", MODE_PRIVATE);
+  if (watch && CompanionFeatures.has(this, CompanionFeatures.NAVIGATION)
+          && relay.getBoolean("navigation_enabled", true) && hasPairing("watch")) startNavigation();
+  if (!watch && CompanionFeatures.has(this, CompanionFeatures.VOICE)
+          && relay.getBoolean("enabled", true) && hasPairing("phone")) BootReceiver.restore(this,null);
+  updateRelayStatus();
+ }
+
+ @Override protected void onPause(){
+  getSharedPreferences("relay_trace",MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(traceChanged);
+  super.onPause();
  }
 
  private void showStatus(String message) {
@@ -161,7 +200,7 @@ public final class MainActivity extends WatchPage {
    if (watch) startNavigation(); else enable();
   }
  }
- private void enable(){try{Pairing p=Pairing.load(this);if(!p.role.equals("phone"))throw new IOException();getSharedPreferences("relay",0).edit().putBoolean("enabled",true).apply();startForegroundService(new Intent(this,RelayService.class));showStatus("蓝牙转接已启用");}catch(Exception e){showStatus("尚未完成本机配对初始化");}}
+ private void enable(){try{Pairing p=Pairing.load(this);if(!p.role.equals("phone"))throw new IOException();getSharedPreferences("relay",0).edit().putBoolean("enabled",true).apply();startForegroundService(new Intent(this,RelayService.class));updateRelayStatus();showStatus("已请求启用蓝牙转接");}catch(Exception e){showStatus(hasPairing("phone")?"启动失败，请检查蓝牙与后台运行权限":"尚未完成本机配对初始化");}}
  private void check(){showStatus("检查中…");new Thread(()->{JSONObject result;try{String id=java.util.UUID.randomUUID().toString();if(watch)result=RelayClient.request(this,"","probe",id);else{Bundle b=new Bundle();b.putString("mode","probe");b.putString("id",id);b.putString("query","");Bundle r=getContentResolver().call(android.net.Uri.parse("content://dev.ohealth.bridge.watch.voice"),"voice",null,b);result=new JSONObject().put("ok",r!=null&&r.getBoolean("ok",false)).put("matched",r!=null&&r.getBoolean("matched",false)).put("message",r==null?"无结果":r.getString("message"));}result.put("wireChecks",WireChecks.run());if(!watch){Bundle checks=getContentResolver().call(android.net.Uri.parse("content://dev.ohealth.bridge.watch.voice"),"check_internal",null,null);result.put("journalChecks",checks==null?0:checks.getInt("journalChecks",0));}}catch(Exception e){try(PrintWriter out=new PrintWriter(openFileOutput("check-error.txt",MODE_PRIVATE))){e.printStackTrace(out);}catch(Exception ignored){}result=new JSONObject();try{result.put("ok",false).put("message","检查失败："+e.getClass().getSimpleName());}catch(Exception ignored){}}
   final String status=result.toString();final String display=result.optString("message","检查结束");try(FileOutputStream f=openFileOutput("last-check.json",MODE_PRIVATE)){f.write(status.getBytes(StandardCharsets.UTF_8));}catch(Exception ignored){}runOnUiThread(()->showStatus(watch?display:display.replace("蓝牙和米家","手机米家")));},"WatchVoiceCheck").start();}
 }

@@ -269,6 +269,9 @@ public final class WristGestureDetectorTest {
         testFlip();
         testRecording();
         testMotionGate();
+        testCyclingGate();
+        testWorkoutProfiles();
+        testCallBindings();
         WristFlickDetector prolonged = new WristFlickDetector(7f, null);
         long t = 100;
         prolonged.update(t, 0, 0, 0);
@@ -299,6 +302,75 @@ public final class WristGestureDetectorTest {
         check(!armed, "continuous rough movement disarms the detector");
         for (int i = 0; i < 35; i++) armed = gate.sample(time += 20, .6f, .4f, .2f);
         check(armed, "recognition resumes after movement settles");
+    }
+
+    private static void testCallBindings() {
+        check(java.util.Arrays.equals(WristGestureRules.actions(WristGestureRules.WECHAT_CALL),
+                        new int[]{WristGestureRules.INHERIT, WristGestureRules.ANSWER_CALL, WristGestureRules.DECLINE_CALL}),
+                "incoming call actions are confined to their own context");
+        check(WristGestureRules.configuredAction(WristGestureRules.WECHAT_CALL, WristGestureRules.GESTURE_SHAKE,
+                        rule -> WristGestureRules.UNSET) == WristGestureRules.INHERIT,
+                "incoming call cannot answer or decline with an unconfigured gesture");
+        check(java.util.Arrays.stream(WristGestureRules.actions(WristGestureRules.GLOBAL))
+                        .noneMatch(WristGestureRules::callAction), "ordinary actions cannot bind call control");
+    }
+
+    private static void testCyclingGate() {
+        WristMotionGate normal = new WristMotionGate(), cycling = new WristMotionGate();
+        cycling.workout(WristWorkoutProfile.CYCLING);
+        long time = 2000;
+        boolean normalArmed = false, cyclingArmed = false;
+        for (int i = 0; i < 20; i++) {
+            time += 20;
+            float bump = i % 2 == 0 ? 2.25f : -2.25f;
+            normalArmed = normal.sample(time, .2f, .3f, bump);
+            cyclingArmed = cycling.sample(time, .2f, .3f, bump);
+        }
+        check(!normalArmed && cyclingArmed, "cycling can arm under moderate vibration");
+        WristFlickDetector flick = new WristFlickDetector(4.25f, null);
+        WristTurnDetector shake = new WristTurnDetector(3.5f, 520, null, true);
+        int hits = 0;
+        for (int i = 0; i < 40; i++) {
+            time += 20;
+            float bump = i % 2 == 0 ? 2.25f : -2.25f;
+            cyclingArmed = cycling.sample(time, .2f, .3f, bump);
+            if (!cyclingArmed) continue;
+            if (flick.update(time, .2f, .3f, bump)) hits++;
+            if (shake.update(time, .2f, .3f, bump, 0, 0)) hits++;
+        }
+        check(cyclingArmed && hits == 0, "regular road vibration keeps recognition armed without triggering a flick or shake");
+        boolean intentional = false;
+        for (int i = 0; i < 5; i++) {
+            time += 20;
+            float impulse = i < 4 ? -5.5f : .3f;
+            if (cycling.sample(time, 0, 0, impulse)) intentional |= flick.update(time, 0, 0, impulse);
+        }
+        check(intentional, "a deliberate downward flick can pass the cycling gate");
+        for (int i = 0; i < 30; i++) cyclingArmed = cycling.sample(time += 20, 5.4f, .3f, 0f);
+        check(!cyclingArmed, "sustained strong acceleration still closes the cycling gate");
+        cycling.wearingChanged(false, time);
+        check(!cycling.permitsPinch(time + 600), "cycling never bypasses the off-body guard");
+        normal.reset();
+        for (int i = 0; i < 6; i++) normalArmed = normal.sample(time += 20, .2f, .2f, .2f);
+        check(normalArmed, "quiet cold start arms within 100 ms of the first sample");
+    }
+
+    private static void testWorkoutProfiles() {
+        check(WristWorkoutProfile.named("户外骑行") == WristWorkoutProfile.CYCLING, "outdoor cycle mode");
+        check(WristWorkoutProfile.named("室内骑行") == WristWorkoutProfile.INDOOR_BIKE, "indoor bike mode");
+        check(WristWorkoutProfile.named("户外跑步") == WristWorkoutProfile.RUNNING, "running mode");
+        check(WristWorkoutProfile.named("户外健走") == WristWorkoutProfile.WALKING, "walking mode");
+        check(WristWorkoutProfile.named("泳池游泳") == WristWorkoutProfile.SWIMMING, "swimming mode");
+        check(WristWorkoutProfile.named("羽毛球") == WristWorkoutProfile.NORMAL, "unknown sport keeps ordinary parameters");
+        check(WristWorkoutProfile.select(true, WristWorkoutProfile.RUNNING, true) == WristWorkoutProfile.RUNNING,
+                "known workout takes precedence over manual cycling fallback");
+        check(WristWorkoutProfile.select(true, WristWorkoutProfile.NORMAL, true) == WristWorkoutProfile.CYCLING,
+                "manual cycling remains usable without a known system workout");
+        check(WristWorkoutProfile.select(false, WristWorkoutProfile.RUNNING, false) == WristWorkoutProfile.NORMAL,
+                "turning off auto selection restores the ordinary profile");
+        check(WristWorkoutProfile.RUNNING.shakeFloor > WristWorkoutProfile.CYCLING.shakeFloor
+                        && WristWorkoutProfile.SWIMMING.settleMs > WristWorkoutProfile.RUNNING.settleMs,
+                "repetitive arm motion has stronger shake or settle protections");
     }
 
     private static void check(boolean pass, String reason) {

@@ -1,6 +1,10 @@
 package dev.ohealth.bridge.ui;
 
 import android.app.Application;
+import android.os.Build;
+import android.util.Log;
+
+import dev.ohealth.bridge.wechat.WeChatConnectionService;
 
 /**
  * 模块自身的 Application。
@@ -19,5 +23,6 @@ public class BridgeApp extends Application {
         try { grantUriPermission("com.heytap.health", android.net.Uri.parse("content://dev.ohealth.bridge.health.mijia/relay"),
                 android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION); }
         catch (RuntimeException ignored) { /* Health may not be installed on this device. */ }
+
     }
 }

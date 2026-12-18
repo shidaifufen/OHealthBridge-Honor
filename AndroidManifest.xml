@@ -1,14 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.ohealth.bridge"
-    android:versionCode="142"
-    android:versionName="2.94.2-honor.41">
+    android:versionCode="156"
+    android:versionName="2.94.2-honor.55">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28" />
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="dev.ohealth.bridge.permission.WATCH_VOICE" />
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
     <queries>
         <package android:name="com.tencent.mm" />
         <package android:name="com.hihonor.android.internal.app" />
@@ -72,8 +75,12 @@
             <intent-filter><action android:name="android.intent.action.SEND"/><action android:name="android.intent.action.SEND_MULTIPLE"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="application/vnd.android.package-archive"/></intent-filter>
         </activity>
 
-        <activity
-            android:name="dev.ohealth.bridge.ui.ConfigActivity"
+        <!-- 微信来电映射：Telecom self-managed ConnectionService（手表原生来电卡片的来源） -->
+        <receiver
+            android:name="dev.ohealth.bridge.wechat.WeChatCallStateReceiver"
+            android:exported="true" />
+
+        <activity android:name="dev.ohealth.bridge.ui.ConfigActivity"
             android:exported="true">
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
             <intent-filter>

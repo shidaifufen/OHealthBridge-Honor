@@ -44,7 +44,7 @@ public interface XposedInterface {
                 }
             }
 
-            Origin ORIGIN = new Origin();
+            public static final Origin ORIGIN = new Origin();
         }
 
         T setType(@NonNull Type type);

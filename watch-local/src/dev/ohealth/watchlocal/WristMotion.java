@@ -33,6 +33,7 @@ final class WristMotion implements SensorEventListener {
     private final Consumer<Boolean> downFlipGuard;
     private final WristMotionGate motionGate;
     private boolean motionArmed;
+    private WristWorkoutProfile workout = WristWorkoutProfile.NORMAL;
     private boolean downFlipGuardActive;
     private WristTurnDetector shake;
     private WristFlickDetector flick;
@@ -40,7 +41,13 @@ final class WristMotion implements SensorEventListener {
     private final EnumMap<Gesture, WristFlipRecording> recordings = new EnumMap<>(Gesture.class);
     private boolean recordingOnly;
     private float gx, gy, gz;
-    private long readyAt;
+    private long readyAt, lastAccelAt;
+
+    boolean armed() { return motionArmed; }
+
+    boolean hasFreshSample() {
+        return lastAccelAt != 0 && android.os.SystemClock.elapsedRealtime() - lastAccelAt < 500;
+    }
     private long lastRejectedAt, lastFlipAt = -1;
 
     WristMotion(Context context, Consumer<Gesture> onGesture, Telemetry telemetry) {
@@ -158,13 +165,25 @@ final class WristMotion implements SensorEventListener {
     boolean start(Map<Gesture, WristGestureProfile> profiles) { return start(profiles, false, false); }
 
     boolean start(Map<Gesture, WristGestureProfile> profiles, boolean calibrating, boolean singleShake) {
+        return start(profiles, calibrating, singleShake, WristWorkoutProfile.NORMAL);
+    }
+
+    boolean start(Map<Gesture, WristGestureProfile> profiles, boolean calibrating, boolean singleShake,
+                  WristWorkoutProfile profile) {
+        workout = profile;
+        if (motionGate != null) {
+            motionGate.workout(workout);
+            motionGate.wornOnly(prefs.getBoolean(WristGestureService.WORN_ONLY, true));
+        }
         stop();
         Sensor accel = sensors == null ? null : sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         if (accel == null || profiles.isEmpty()) return false;
         WristGestureProfile p = profiles.get(Gesture.DOUBLE_SHAKE);
-        if (p != null) shake = new WristTurnDetector(p.threshold(), p.windowMs, this::detectorEvent, singleShake);
+        if (p != null) shake = new WristTurnDetector(Math.max(workout.shakeFloor, p.threshold()),
+                p.windowMs, this::detectorEvent, singleShake);
         p = profiles.get(Gesture.FLICK_DOWN);
-        if (p != null) flick = new WristFlickDetector(p.threshold(), p.windowMs, p.flickDirection,
+        if (p != null) flick = new WristFlickDetector(Math.max(workout.flickFloor, p.threshold()),
+                p.windowMs, p.flickDirection,
                 calibrating, this::detectorEvent);
         boolean gyroReady = false;
         for (Gesture gesture : new Gesture[]{Gesture.FLIP, Gesture.FLIP_DOWN}) {
@@ -182,7 +201,7 @@ final class WristMotion implements SensorEventListener {
                         this::detectorEvent, gesture == Gesture.FLIP_DOWN));
             }
         }
-        readyAt = 0;
+        readyAt = lastAccelAt = 0;
         lastFlipAt = -1;
         if (motionGate != null) {
             Sensor offBody = sensors.getDefaultSensor(Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT, true);
@@ -226,8 +245,12 @@ final class WristMotion implements SensorEventListener {
         updateDownFlipGuard(false);
     }
 
-    boolean permitsPinch() {
-        return motionGate == null || motionGate.permitsPinch(android.os.SystemClock.elapsedRealtime());
+    void authoritativeWearingChanged(boolean worn){
+        if(motionGate!=null)motionGate.authoritativeWearingChanged(worn,android.os.SystemClock.elapsedRealtime());
+    }
+
+    boolean permitsPinch(){
+        return motionGate==null||motionGate.permitsPinch(android.os.SystemClock.elapsedRealtime());
     }
 
     private void disarmMotion() {
@@ -271,6 +294,7 @@ final class WristMotion implements SensorEventListener {
             return;
         }
         if (event.sensor.getType() != Sensor.TYPE_ACCELEROMETER) return;
+        lastAccelAt = now;
         if (readyAt == 0) {
             gx = x;
             gy = y;
@@ -280,16 +304,17 @@ final class WristMotion implements SensorEventListener {
         gx = ALPHA * gx + (1 - ALPHA) * x;
         gy = ALPHA * gy + (1 - ALPHA) * y;
         gz = ALPHA * gz + (1 - ALPHA) * z;
-        if (now < readyAt) return;
-
         float lx = x - gx, ly = y - gy, lz = z - gz;
         if (motionGate != null) {
             if (!motionGate.sample(now, lx, ly, lz)) {
                 disarmMotion();
                 return;
             }
+            if (now < readyAt) return;
+            if (!motionArmed) android.util.Log.d("WatchWristGesture", "motion armed");
             motionArmed = true;
         }
+        if (now < readyAt) return;
         if (telemetry != null) {
             float magnitude = !flips.isEmpty() ? Math.abs(z)
                     : flick != null ? flick.signal(lx, ly, lz) : Math.max(Math.abs(lx), Math.abs(ly));
@@ -298,7 +323,9 @@ final class WristMotion implements SensorEventListener {
         boolean flipInProgress = false;
         for (Map.Entry<Gesture, WristFlipDetector> item : flips.entrySet()) {
             WristFlipDetector detector = item.getValue();
-            boolean hit = detector.update(now, x, y, z);
+            // The existing gravity estimate rejects short vibration without another sensor.
+            boolean hit = workout == WristWorkoutProfile.NORMAL ? detector.update(now, x, y, z)
+                    : detector.update(now, gx, gy, gz);
             if (telemetry != null) telemetry.flipPosition(detector.position(now), detector.excursion());
             if (item.getKey() == Gesture.FLIP_DOWN) updateDownFlipGuard(detector.rotationStarted());
             if (hit) {

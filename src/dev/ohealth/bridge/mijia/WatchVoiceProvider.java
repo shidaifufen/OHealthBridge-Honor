@@ -6,14 +6,11 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.*;
 import org.json.*;
-import java.security.*;
-import java.nio.charset.StandardCharsets;
-import java.util.*;
+import android.util.Log;
 
 /** Signature-protected local entry point for the paired watch companion. Never exports credentials. */
 public final class WatchVoiceProvider extends ContentProvider {
     private static final String CALLER="dev.ohealth.watchlocal";
-    private static final Uri MIJIA=Uri.parse("content://io.github.mangi.mijiadirect.provider");
     public boolean onCreate(){return true;}
     @Override public synchronized Bundle call(String method,String arg,Bundle extras){
         Context ctx=getContext();
@@ -43,13 +40,35 @@ public final class WatchVoiceProvider extends ContentProvider {
         String mode=extras.getString("mode","");
         String query=extras.getString("query","").trim();
         String id=extras.getString("id","");
-        if(!id.matches("[a-zA-Z0-9-]{16,64}") || query.length()>256 || !(mode.equals("match")||mode.equals("execute")||mode.equals("probe")))return result(false,false,"请求格式错误");
-        String stage="roster";
+        if(!id.matches("[a-zA-Z0-9-]{16,64}") || query.length()>256 || !(mode.equals("match")||mode.equals("execute")||mode.equals("probe")||mode.equals("call_answer")||mode.equals("call_decline")))return result(false,false,"请求格式错误");
+        if(mode.equals("call_answer")||mode.equals("call_decline")){
+            long token2=Binder.clearCallingIdentity();
+            try{
+                boolean accept=mode.equals("call_answer");
+                // Drive the Telecom connection: this sends a control broadcast to the WeChat
+                // process, which answers/declines the VoIP session there.
+                android.os.Bundle request=new android.os.Bundle();
+                request.putBoolean("answer",accept);
+                android.os.Bundle response=ctx.getContentResolver().call(
+                        android.net.Uri.parse("content://dev.ohealth.watchlocal.relay"),"call_control",null,request);
+                boolean ok=response!=null&&response.getBoolean("ok",false);
+                return result(ok,ok,ok?(accept?"已发送接听指令":"已发送拒接指令"):"当前没有可操作的微信来电");
+            }finally{Binder.restoreCallingIdentity(token2);}
+        }
+        String stage="provider";
         long token=Binder.clearCallingIdentity();
-        try {
+        try (ContentProviderClient client=MijiaDirect.connect(ctx)) {
+            if(client==null){
+                diagnose(ctx,stage,"Unavailable");
+                return result(false,false,"手机已收到手表指令。" + MijiaDirect.unavailable(ctx));
+            }
             if(mode.equals("probe")){
-                Bundle roster=ctx.getContentResolver().call(MIJIA,"honor_controls_roster",null,null);
-                if(roster==null||!roster.getBoolean("ok",false))return result(false,false,"米家设备清单未就绪，请打开米家直连");
+                stage="roster";
+                Bundle roster=client.call("honor_controls_roster",null,null);
+                if(roster==null||!roster.getBoolean("ok",false)){
+                    diagnose(ctx,stage,"NotReady");
+                    return result(false,false,"已连接手机和米家直连，设备清单未就绪，请检查米家直连作用域和家庭设置");
+                }
                 JSONArray rows=new JSONArray(roster.getString("devicesJson","[]"));
                 if(rows.length()==0)return result(false,false,"米家直连没有可用设备，请检查家庭筛选");
                 // A roster can begin with a sensor or gateway which has no power command.
@@ -60,31 +79,45 @@ public final class WatchVoiceProvider extends ContentProvider {
                     String name=device.optString("name","").trim();
                     if(name.isEmpty()||name.length()>250)continue;
                     stage="probe matcher";
-                    Bundle checked=query(ctx,"打开"+name,true);
+                    Bundle checked=query(client,"打开"+name,true);
                     if(checked!=null && checked.getBoolean("matched",false))return result(true,true,"蓝牙和米家匹配通过，未执行设备指令");
                 }
                 return result(false,true,"蓝牙和米家接口已连接，抽查设备未匹配开关指令；未执行");
             }
             if(query.isEmpty())return result(false,false,"请说出设备或场景指令");
             stage="matcher";
-            Bundle match=query(ctx,query,true);
-            if(match==null || match.containsKey("error") || !match.containsKey("matched"))return result(false,false,"米家接口未就绪，请在手机打开米家直连");
+            Bundle match=query(client,query,true);
+            if(match==null || match.containsKey("error") || !match.containsKey("matched")){
+                diagnose(ctx,stage,"NotReady");
+                return result(false,false,"已连接手机和米家直连。匹配接口未就绪，请检查登录与 LSPosed 作用域");
+            }
             boolean matched=match.getBoolean("matched",false);
+            Log.i("WatchVoiceProvider","matcher returned matched="+matched+" mode="+mode);
             if(!mode.equals("execute"))return result(matched,true,matched?"蓝牙和米家匹配通过，未执行设备指令":"已连接手机，米家未匹配到该指令；未执行");
             if(!matched)return result(false,false,"米家未匹配到设备或场景，请使用米家直连中的名称");
             // The local companion authenticates the bonded watch and each request.
             // Phone screen state must not block this explicitly selected watch path.
             final String command=query;
-            return ExecutionJournal.execute(ctx.getSharedPreferences("watch_voice_journal",0),id,command,()->query(ctx,command,false));
+            stage="execute";
+            return ExecutionJournal.execute(ctx.getSharedPreferences("watch_voice_journal",0),id,command,()->query(client,command,false));
+        }catch(SecurityException e){
+            diagnose(ctx,stage,e.getClass().getSimpleName());
+            return result(false,false,"手机米家直连拒绝访问，请核对原应用版本和 LSPosed 作用域");
         }catch(Exception e){
-            // Private structural diagnosis only: never store the query, devices, credentials or exception message.
-            ctx.getSharedPreferences("watch_voice_diagnostics",0).edit().putString("stage",stage)
-                    .putString("failure",e.getClass().getSimpleName()).apply();
+            diagnose(ctx,stage,e.getClass().getSimpleName());
             return result(false,false,"米家接口暂时不可用，请检查登录和网络；不会自动重试");
         }
         finally{Binder.restoreCallingIdentity(token);}
     }
-    private static Bundle query(Context ctx,String q,boolean dry){Bundle b=new Bundle();b.putString("query",q);b.putBoolean("matchOnly",dry);return ctx.getContentResolver().call(MIJIA,"mijia_voice",q,b);}
+    private static void diagnose(Context context,String stage,String failure) {
+        context.getSharedPreferences("watch_voice_diagnostics",0).edit().putString("stage",stage)
+                .putString("failure",failure).apply();
+        Log.w("WatchVoiceProvider","stage="+stage+" failure="+failure);
+    }
+    private static Bundle query(ContentProviderClient client,String q,boolean dry) throws RemoteException {
+        Bundle b=new Bundle();b.putString("query",q);b.putBoolean("matchOnly",dry);
+        return client.call("mijia_voice",q,b);
+    }
 
     private static Bundle result(boolean matched,boolean ok,String text){Bundle b=new Bundle();b.putBoolean("matched",matched);b.putBoolean("ok",ok);b.putString("message",text);return b;}
     public Cursor query(Uri u,String[]p,String s,String[]a,String o){return null;}public String getType(Uri u){return null;}public Uri insert(Uri u,ContentValues v){return null;}public int delete(Uri u,String s,String[]a){return 0;}public int update(Uri u,ContentValues v,String s,String[]a){return 0;}

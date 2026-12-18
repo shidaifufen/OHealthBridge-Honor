@@ -6,6 +6,6 @@ import android.os.SystemClock;
 final class RelayTrace {
  static void mark(Context c,String side,String phase){
   c.getSharedPreferences("relay_trace",0).edit().putString(side,phase)
-   .putLong(side+"Time",System.currentTimeMillis()).putLong(side+"Elapsed",SystemClock.elapsedRealtime()).commit();
+   .putLong(side+"Time",System.currentTimeMillis()).putLong(side+"Elapsed",SystemClock.elapsedRealtime()).apply();
  }
 }

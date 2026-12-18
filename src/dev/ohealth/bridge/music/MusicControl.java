@@ -8,6 +8,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Set;
 
+import dev.ohealth.bridge.Config;
 import dev.ohealth.bridge.HookEntry;
 import dev.ohealth.bridge.Xp;
 import io.github.libxposed.api.XposedInterface;
@@ -30,7 +31,7 @@ public final class MusicControl {
                 System.loadLibrary("dexkit");
             }
             java.io.File apk = new java.io.File(appInfo.sourceDir);
-            String signature = apk.length() + ":" + apk.lastModified() + ":3";
+            String signature = apk.length() + ":" + apk.lastModified() + ":4";
             java.io.File cache = new java.io.File(appInfo.dataDir, "cache/ohealth_music_hooks.properties");
             java.util.Properties targets = loadTargets(cache, signature);
             try (org.luckypray.dexkit.DexKitBridge bridge =
@@ -50,6 +51,10 @@ public final class MusicControl {
                         chain.getArg(0) == null ? chain.proceed() : false);
                 if (create != null) installPresenter(framework, create);
                 Xp.log(TAG, "music metadata hooks empty=" + (isEmpty != null) + " presenter=" + (create != null));
+                Method updateLyrics = resolveMethod(bridge, targets, loader, "lyrics");
+                if (updateLyrics != null && create != null && hasLyricTitle(create)) {
+                    installLyrics(framework, updateLyrics);
+                }
             }
         } catch (Throwable error) {
             Xp.log(TAG, "music hooks unavailable", error);
@@ -103,6 +108,7 @@ public final class MusicControl {
     }
 
     private static void installPresenter(XposedInterface framework, Method create) {
+        boolean hideLyrics = hasLyricTitle(create) && !Config.get().watchMusicLyrics;
         framework.hook(create).intercept(new XposedInterface.Hooker() {
                     public Object intercept(XposedInterface.Chain chain) throws Throwable {
                         Object[] args = chain.getArgs().toArray();
@@ -123,9 +129,30 @@ public final class MusicControl {
                             }
                             args[0] = builder.build();
                         }
+                        if (hideLyrics) {
+                            args[3] = null;
+                            args[4] = null;
+                        }
                         return chain.proceed(args);
                     }
                 });
+    }
+
+    private static boolean hasLyricTitle(Method create) {
+        Class<?>[] types = create.getParameterTypes();
+        return types.length == 5 && types[3] == String.class && !types[4].isPrimitive()
+                && types[4].getName().startsWith("com.heytap.health.watch.music.control.");
+    }
+
+    private static void installLyrics(XposedInterface framework, Method updateLyrics) {
+        boolean enabled = Config.get().watchMusicLyrics;
+        framework.hook(updateLyrics).intercept(chain -> {
+            MediaMetadata metadata = (MediaMetadata) chain.getArg(0);
+            MediaMetadata lyrics = enabled ? WatchLyrics.forHealth(metadata) : null;
+            return lyrics == metadata ? chain.proceed()
+                    : chain.proceed(new Object[] {lyrics, chain.getArg(1)});
+        });
+        Xp.log(TAG, "watch lyrics adapter enabled=" + enabled);
     }
 
     private static Method resolveMethod(org.luckypray.dexkit.DexKitBridge bridge,
@@ -151,6 +178,16 @@ public final class MusicControl {
         org.luckypray.dexkit.result.MethodData create = findPresenter(bridge, "createPlayInfo duration: ");
         if (create == null) create = findPresenter(bridge, "MCS_SendPresenter");
         if (create != null) result.setProperty("create", create.getDescriptor());
+        try {
+            org.luckypray.dexkit.result.MethodData lyrics = pick(bridge,
+                    org.luckypray.dexkit.query.matchers.MethodMatcher.create()
+                            .usingStrings("lyricInfo", "MCS_Wrapper", "parse empty lrc lines")
+                            .paramTypes("android.media.MediaMetadata", "boolean").returnType("boolean"),
+                    "lyrics");
+            if (lyrics != null) result.setProperty("lyrics", lyrics.getDescriptor());
+        } catch (RuntimeException error) {
+            Xp.log(TAG, "watch lyrics target unavailable", error);
+        }
         return result;
     }
 

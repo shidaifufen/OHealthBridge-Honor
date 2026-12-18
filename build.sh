@@ -100,7 +100,7 @@ java -cp "$(to_win "$KOTLIN_LIB")/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler 
     -d "$(to_win "$BUILD/obj")" @"$(to_win "$BUILD/kotlin_sources.txt")"
 
 echo "== 4. compile module sources (Java 8 + Android API classpath) =="
-find "$ROOT/src" -name '*.java' | while read -r f; do to_win "$f"; done > "$BUILD/module_sources.txt"
+find "$ROOT/src" "$ROOT/shared/src" -name '*.java' | while read -r f; do to_win "$f"; done > "$BUILD/module_sources.txt"
 "$JAVAC" -encoding UTF-8 --release 8 \
     -classpath "$(to_win "$AJAR")${CPSEP}$(to_win "$BUILD/apistub")${CPSEP}$(to_win "$BUILD/obj")${CPSEP}$(to_win "$STDLIB")${CPSEP}$(to_win "$DEXKIT")${CPSEP}$(to_win "$FLATBUFFERS")${CPSEP}$SERVICE${CPSEP}$SERVICE_INTERFACE${CPSEP}$DADB${CPSEP}$OKIO" \
     -d "$(to_win "$BUILD/obj")" \

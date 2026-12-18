@@ -45,13 +45,9 @@ public final class EarbudsWidget extends AppWidgetProvider {
             }
             return;
         }
-        // Expand the notification row when the user taps the collapsed content area.
-        // The SystemUI hook handles MagicOS; this fallback opens the settings page instead.
+        // SystemUI normally consumes the row tap. Never leave the shade on an unsupported ROM.
         if (ACTION_EXPAND.equals(i.getAction())) {
-            try {
-                c.startActivity(new android.content.Intent(c, EarbudsActivity.class)
-                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
-            } catch (RuntimeException ignored) {}
+            android.widget.Toast.makeText(c, "请点通知右侧箭头展开耳机控制", android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
         if("dev.ohealth.bridge.EARBUD_MODE".equals(i.getAction())){

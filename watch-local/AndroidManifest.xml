@@ -1,11 +1,16 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.ohealth.watchlocal" android:versionCode="48" android:versionName="0.48">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.ohealth.watchlocal" android:versionCode="62" android:versionName="0.62">
 <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28"/>
 <uses-permission android:name="android.permission.BLUETOOTH"/><uses-permission android:name="android.permission.BLUETOOTH_ADMIN"/>
 <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/><uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
+<uses-permission android:name="android.permission.MANAGE_OWN_CALLS"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL"/>
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/><uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
 <uses-permission android:name="android.permission.WAKE_LOCK"/>
 <uses-permission android:name="android.permission.VIBRATE"/>
 <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+<uses-permission android:name="android.permission.INTERNET"/>
+<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
 <uses-permission android:name="dev.ohealth.bridge.permission.WATCH_VOICE"/>
 <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"/>
 <queries>
@@ -14,11 +19,15 @@
     <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
 </queries>
 <application android:icon="@mipmap/ic_voice" android:roundIcon="@mipmap/ic_voice" android:label="手表米家语音桥" android:debuggable="false" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
-<service android:name=".RelayService" android:exported="false"/>
+<service android:name=".CompanionCallService" android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE" android:foregroundServiceType="phoneCall" android:exported="true"><intent-filter><action android:name="android.telecom.ConnectionService"/></intent-filter></service>
+<service android:name=".RelayService" android:exported="false" android:foregroundServiceType="connectedDevice"/>
 <provider android:name=".WatchRelayProvider" android:authorities="dev.ohealth.watchlocal.relay" android:exported="true" android:permission="dev.ohealth.bridge.permission.WATCH_VOICE"/>
-<receiver android:name=".BootReceiver" android:exported="false"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/><action android:name="android.bluetooth.device.action.ACL_CONNECTED"/></intent-filter></receiver>
+<receiver android:name=".BootReceiver" android:exported="false"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/><action android:name="android.bluetooth.device.action.ACL_CONNECTED"/><action android:name="android.bluetooth.adapter.action.STATE_CHANGED"/></intent-filter></receiver>
 <activity android:name=".ResultActivity" android:exported="false" android:launchMode="singleTop"/>
+<activity android:name=".WeChatCallActivity" android:exported="false" android:launchMode="singleTask" android:excludeFromRecents="true" android:taskAffinity="" android:theme="@android:style/Theme.Material.NoActionBar"/>
 <activity android:name=".PairingActivity" android:exported="false"/>
+<activity android:name=".ReceiveApkActivity" android:exported="false"/>
+<provider android:name=".ReceivedApkProvider" android:authorities="dev.ohealth.watchlocal.received.apk" android:exported="false" android:grantUriPermissions="true"/>
 <activity android:name=".WristGestureActivity" android:exported="false"/>
 <activity android:name=".WristBindingPickerActivity" android:exported="false"/>
 <activity android:name=".WristGestureDetailActivity" android:exported="false"/>

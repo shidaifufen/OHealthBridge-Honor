@@ -33,6 +33,7 @@ public class Config {
     public static final String CAMERA_KEY = "camera_sync";
     public static final String BATTERY_KEY = "battery_reminder";
     public static final String MUSIC_KEY = "music_control";
+    public static final String WATCH_LYRICS_KEY = "watch_music_lyrics";
     public static final String AUDIO_BRIDGE_KEY = "audio_bridge";
     public static final String AUDIO_PREFER_PHONE_KEY = "audio_prefer_phone";
     public static final String WATCH_CARD_KEY = "watch_card";
@@ -45,6 +46,7 @@ public class Config {
     public final boolean batteryReminder;
     public final String batteryGeneration;
     public final boolean musicControl;
+    public final boolean watchMusicLyrics;
     public final boolean audioBridge;
     public final boolean audioPreferPhone;
     public final boolean watchCard;
@@ -66,7 +68,7 @@ public class Config {
     private Config(boolean enabled, boolean dnd, boolean alarm, boolean anyPkg, boolean root,
                    boolean strict, boolean dndAllProc, String mode, java.util.List<String> pkgs,
                    boolean fluidSync, boolean cameraSync,
-                   boolean batteryReminder, boolean musicControl, String batteryGeneration,
+                   boolean batteryReminder, boolean musicControl, boolean watchMusicLyrics, String batteryGeneration,
                    boolean audioBridge, boolean audioPreferPhone, boolean watchCard) {
         this.enabled = enabled;
         this.dndSync = dnd;
@@ -76,6 +78,7 @@ public class Config {
         this.batteryReminder = batteryReminder;
         this.batteryGeneration = batteryGeneration;
         this.musicControl = musicControl;
+        this.watchMusicLyrics = watchMusicLyrics;
         this.audioBridge = audioBridge;
         this.audioPreferPhone = audioPreferPhone;
         this.watchCard = watchCard;
@@ -169,7 +172,7 @@ public class Config {
         boolean enabled = true, dnd = true, alarm = true, anyPkg = true, root = true,
                 strict = true, dndAllProc = false;
         boolean fluidSync = defaultAmapFluidSync();
-        boolean cameraSync = true, batteryReminder = true, musicControl = true,
+        boolean cameraSync = true, batteryReminder = true, musicControl = true, watchMusicLyrics = true,
                 audioBridge = true, audioPreferPhone = true, watchCard = true;
         String batteryGeneration = "0";
         String mode = "auto", pkgs = DEFAULT_CLOCK_PKGS;
@@ -194,6 +197,7 @@ public class Config {
                 batteryReminder = parseBool(xml, BATTERY_KEY, true);
                 batteryGeneration = parseString(xml, "battery_generation", "0");
                 musicControl = parseBool(xml, MUSIC_KEY, true);
+                watchMusicLyrics = parseBool(xml, WATCH_LYRICS_KEY, true);
                 audioBridge = parseBool(xml, AUDIO_BRIDGE_KEY, true);
                 audioPreferPhone = audioBridge && parseBool(xml, AUDIO_PREFER_PHONE_KEY, true);
                 watchCard = parseBool(xml, WATCH_CARD_KEY, true);
@@ -209,7 +213,8 @@ public class Config {
 
         return new Config(enabled, dnd, alarm, anyPkg, root, strict, dndAllProc,
                 mode, parsePkgs(pkgs), fluidSync, cameraSync,
-                batteryReminder, musicControl, batteryGeneration, audioBridge, audioPreferPhone, watchCard);
+                batteryReminder, musicControl, watchMusicLyrics, batteryGeneration,
+                audioBridge, audioPreferPhone, watchCard);
     }
 
     static boolean readFluidSync(String xml, boolean amapDefault) {

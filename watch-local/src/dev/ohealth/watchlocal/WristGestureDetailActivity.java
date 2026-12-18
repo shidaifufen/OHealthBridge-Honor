@@ -13,8 +13,9 @@ import java.util.List;
 
 public final class WristGestureDetailActivity extends WatchPage {
     private static final String[] LOCATIONS = {
-            WristGestureRules.GLOBAL, WristGestureRules.WATCH_FACE, WristGestureRules.NOTIFICATIONS, WristGestureRules.SYSTEM_UI, WristGestureRules.APPS};
-    private static final String[] LOCATION_LABELS = {"全局默认", "表盘和桌面", "通知中心", "控制中心与系统界面", "其他应用"};
+            WristGestureRules.WECHAT_CALL, WristGestureRules.GLOBAL, WristGestureRules.WATCH_FACE,
+            WristGestureRules.NOTIFICATIONS, WristGestureRules.SYSTEM_UI, WristGestureRules.APPS};
+    private static final String[] LOCATION_LABELS = {"微信来电", "全局默认", "表盘和桌面", "通知中心", "控制中心与系统界面", "其他应用"};
     private SharedPreferences prefs;
     private String suffix;
     private static final int PICK_ACTION = 1, PICK_APP = 2;
@@ -42,7 +43,7 @@ public final class WristGestureDetailActivity extends WatchPage {
 
         section(root, "按场景设置");
         if (prefs.getBoolean(WristGestureService.HANDS_FREE, false)) {
-            body(card(root), "免触屏模式已启用。以下绑定在关闭免触屏模式后生效。");
+            body(card(root), "免触屏模式已启用。微信来电绑定仍生效，其余场景使用免触屏动作。");
         }
         contexts = card(root);
         for (int i = 0; i < LOCATIONS.length; i++) {

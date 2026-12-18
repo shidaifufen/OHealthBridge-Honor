@@ -220,8 +220,31 @@ public final class WristTurnDetectorTest {
         check(WristGestureRules.gesture(".pinch") == Gesture.PINCH, "hardware pinch round-trips as its own gesture");
         check(WristGestureRules.notificationPinchDefault(true) == WristGestureRules.NEXT,
                 "keeps the old notification page action on upgrade");
-        check(WristGestureRules.notificationPinchDefault(false) == WristGestureRules.NONE,
-                "keeps the previously disabled notification binding disabled");
+        check(WristGestureRules.notificationPinchDefault(false) == WristGestureRules.NEXT,
+                "restores notification pinch upward paging after legacy disable state");
+        check(WristGestureRules.configuredAction(WristGestureRules.GLOBAL,
+                WristGestureRules.GESTURE_PINCH, key -> WristGestureRules.UNSET) == WristGestureRules.NEXT,
+                "the displayed global default matches upward pinch paging");
+        check(WristGestureRules.pinchActionOrDefault(WristGestureRules.NONE, false, false, false)
+                == WristGestureRules.NEXT, "unbound non-face pages default to upward swipe");
+        check(WristGestureRules.pinchActionOrDefault(WristGestureRules.NONE, false, false, true)
+                == WristGestureRules.NONE, "explicit no-action binding remains respected");
+        check(WristGestureRules.pinchActionOrDefault(WristGestureRules.NONE, true, false, false)
+                == WristGestureRules.NONE, "focus confirmation is not replaced with page swipe");
+        check(WristGestureRules.pinchActionOrDefault(WristGestureRules.NONE, false, true, false)
+                == WristGestureRules.NONE, "watch-face smart routing is not replaced");
+        check(WristGestureRules.resolvePinchAction(WristGestureRules.NEXT, true, true, false, false)
+                == WristGestureRules.CONFIRM, "focused pinch confirms before hands-free paging");
+        check(WristGestureRules.resolvePinchAction(WristGestureRules.NONE, true, false, false, false)
+                == WristGestureRules.NEXT, "hands-free pinch pages upward without focus");
+        check(WristGestureRules.resolvePinchAction(WristGestureRules.NONE, false, false, false, false)
+                == WristGestureRules.NEXT, "unbound app pinch defaults to upward paging");
+        check(WristGestureRules.resolvePinchAction(WristGestureRules.NONE, false, false, false, true)
+                == WristGestureRules.NONE, "explicit none binding remains respected");
+        check(WristGestureRules.focusedMusicPinchPriority(true, WristGestureRules.CONFIRM)
+                && !WristGestureRules.focusedMusicPinchPriority(true, WristGestureRules.NEXT)
+                && !WristGestureRules.focusedMusicPinchPriority(false, WristGestureRules.CONFIRM),
+                "music native pinch is suppressed only for a focused local confirmation");
         saved.clear();
         saved.put(WristGestureRules.GLOBAL, WristGestureRules.CONFIRM);
         saved.put(WristGestureRules.NOTIFICATIONS, WristGestureRules.NEXT);
@@ -248,6 +271,14 @@ public final class WristTurnDetectorTest {
                 "event notification uses the same foreground card route");
         check(WristGestureRules.Overlay.window("NOTIFICATION_SUSPENSION_CARD_VIEW")
                 == WristGestureRules.Overlay.MESSAGE_BANNER, "incoming banner has its own route");
+        check(WristGestureRules.Overlay.wechatNotificationActivity("com.heytap.wearable.systemui",
+                "com.heytap.wearable.systemui.notification.activity.WeChatDialogActivity"),
+                "WeChat reminder activity is routed as a notification overlay");
+        check(!WristGestureRules.Overlay.wechatNotificationActivity("com.tencent.mm",
+                "com.heytap.wearable.systemui.notification.activity.WeChatDialogActivity")
+                && !WristGestureRules.Overlay.wechatNotificationActivity("com.heytap.wearable.systemui",
+                "com.heytap.wearable.systemui.notification.activity.OtherActivity"),
+                "only the system WeChat reminder activity gets the special route");
         check(WristGestureRules.Overlay.window("SysUI.Charging") == WristGestureRules.Overlay.NONE,
                 "charging and other system windows do not use notification actions");
         check(!WristGestureRules.preferLocalPinch(true, false, WristGestureRules.Overlay.NONE, true, false)
@@ -297,6 +328,25 @@ public final class WristTurnDetectorTest {
                 == WristGestureRules.FaceNavigation.OPEN_CONTROLS, "app list and return start a fresh watch-face session");
         check(WristGestureRules.resetFacePaging(true, false, false, false, WristGestureRules.Overlay.FLUID),
                 "Fluid Cloud suspends the watch-face navigation session");
+        check(WristGestureRules.canSwitchFaceAxis(true, false, false), "downward flick can enter face paging");
+        check(WristGestureRules.canSwitchFaceAxis(false, true, true), "downward flick can exit paging from a side card");
+        check(!WristGestureRules.canSwitchFaceAxis(false, false, true), "an inactive side card still uses page focus");
+        check(!WristGestureRules.canSwitchFaceAxis(false, true, false), "an unrelated page cannot switch the face axis");
+        check(WristGestureRules.mappedGesture(Gesture.FLIP, true) == Gesture.FLIP_DOWN
+                && WristGestureRules.mappedGesture(Gesture.FLIP_DOWN, true) == Gesture.FLIP,
+                "flip reversal swaps the two binding slots");
+        check(WristGestureRules.mappedGesture(Gesture.FLICK_DOWN, true) == Gesture.FLICK_DOWN
+                && WristGestureRules.mappedGesture(Gesture.FLIP, false) == Gesture.FLIP,
+                "flip reversal leaves other gestures and the default unchanged");
+        check(WristGestureRules.pinchPageAction(WristGestureRules.NEXT, true) == WristGestureRules.SCROLL_DOWN,
+                "pinch paging can be converted to downward swipe");
+        check(WristGestureRules.pinchPageAction(WristGestureRules.NEXT, false) == WristGestureRules.NEXT
+                && WristGestureRules.pinchPageAction(WristGestureRules.CONFIRM, true) == WristGestureRules.CONFIRM,
+                "pinch option preserves default paging and focus confirmation");
+        check(WristGestureRules.pinchPageAction(WristGestureRules.NEXT, true, true) == WristGestureRules.NEXT,
+                "notification-center default stays an upward page swipe even when global down mode is selected");
+        check(WristGestureRules.SwipeDirection.page(false, true) == WristGestureRules.SwipeDirection.UP,
+                "default forward pinch paging is an upward swipe");
     }
 
     private static void check(boolean pass, String reason) {

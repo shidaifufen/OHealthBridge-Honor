@@ -42,6 +42,8 @@ def test_phone():
             assert ("dev.ohealth.bridge.watch.state" in providers) == forward
             assert ("dev.ohealth.bridge.watch.events" in providers) == forward
             assert ("dev.ohealth.bridge.watch.voice" in providers) == voice
+            queried = {node.get(attr("name")) for node in root.findall("queries/package")}
+            assert ("io.github.mangi.mijiadirect" in queried) == voice
             if voice:
                 provider = next(node for node in app.findall("provider")
                                 if node.get(attr("authorities")) == "dev.ohealth.bridge.watch.voice")
@@ -68,12 +70,19 @@ def test_watch():
         permissions = {node.get(attr("name")) for node in root.findall("uses-permission")}
         services = {node.get(attr("name")) for node in app.findall("service")}
         assert ("android.permission.BLUETOOTH" in permissions) == (voice or nav)
+        assert ("android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" in permissions) == (voice or nav)
         assert "android.permission.WRITE_SECURE_SETTINGS" not in permissions
+        assert "android.permission.INTERNET" not in permissions
+        assert "android.permission.REQUEST_INSTALL_PACKAGES" not in permissions
+        assert app.find("activity[@%s='.ReceiveApkActivity']" % attr("name")) is None
         assert (".WristGestureService" in services) == gestures
         assert (".LocalVoiceService" in services) == voice
+        assert (".CompanionCallService" in services) == voice
+        assert ("android.permission.MANAGE_OWN_CALLS" in permissions) == voice
+        assert ("android.permission.FOREGROUND_SERVICE_PHONE_CALL" in permissions) == voice
         assert (".RelayService" in services) == (voice or nav)
-        assert (app.find("provider") is not None) == nav
-        if nav:
+        assert (app.find("provider") is not None) == (voice or nav)
+        if voice or nav:
             assert app.find("provider").get(attr("permission")) == "dev.ohealth.bridge.permission.WATCH_VOICE"
         assert (app.find("activity[@%s='.PairingActivity']" % attr("name")) is not None) == (voice or nav)
         assert app.find("meta-data").get(attr("value")) == str(mask)

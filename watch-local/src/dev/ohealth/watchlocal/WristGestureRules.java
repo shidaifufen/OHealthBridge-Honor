@@ -4,12 +4,14 @@ final class WristGestureRules {
     // Action constants (stored as int in SharedPreferences).
     static final int NONE = 0, BACK = 1, OPEN_APP = 2, HOME = 3, INHERIT = 4,
                      SCROLL_DOWN = 5, RECENT = 6, SCREENSHOT = 7,
-                     NEXT = 8, CONFIRM = 9, PREV = 10, SWIPE_UP_NOTIFICATIONS = 11, ENTER_FOCUS = 12, BACK_OR_HOME = 13;
+                     NEXT = 8, CONFIRM = 9, PREV = 10, SWIPE_UP_NOTIFICATIONS = 11, ENTER_FOCUS = 12, BACK_OR_HOME = 13,
+                     ANSWER_CALL = 14, DECLINE_CALL = 15;
 
     // Location rule keys.
     static final int UNSET = -1;
     static final String GLOBAL = "global", WATCH_FACE = "watch_face", SYSTEM_UI = "system_ui",
-                        APPS = "apps", NOTIFICATIONS = "notifications", APP_PREFIX = "app:";
+                        APPS = "apps", NOTIFICATIONS = "notifications", WECHAT_CALL = "wechat_call", APP_PREFIX = "app:";
+    static final String ANSWER_CALL_LABEL = "接听微信来电", DECLINE_CALL_LABEL = "拒接微信来电";
 
     enum Overlay {
         NONE, MESSAGE, MESSAGE_BANNER, FLUID;
@@ -19,6 +21,13 @@ final class WristGestureRules {
                 return MESSAGE;
             if ("NOTIFICATION_SUSPENSION_CARD_VIEW".equals(title)) return MESSAGE_BANNER;
             return NONE;
+        }
+
+        static boolean wechatNotificationActivity(String packageName, String activityName) {
+            return "com.heytap.wearable.systemui".equals(packageName)
+                    && activityName != null
+                    && ("com.heytap.wearable.systemui.notification.activity.WeChatDialogActivity".equals(activityName)
+                        || activityName.endsWith(".WeChatDialogActivity"));
         }
 
         String location() { return this == FLUID ? SYSTEM_UI : NOTIFICATIONS; }
@@ -36,6 +45,10 @@ final class WristGestureRules {
     static boolean resetFacePaging(boolean onLauncher, boolean notifications, boolean controls,
                                    boolean appList, Overlay overlay) {
         return !onLauncher || notifications || controls || appList || overlay != Overlay.NONE;
+    }
+
+    static boolean canSwitchFaceAxis(boolean face, boolean horizontal, boolean card) {
+        return face || horizontal && card;
     }
 
     static boolean appListBack(boolean appList, Overlay overlay) {
@@ -58,6 +71,18 @@ final class WristGestureRules {
         return handsFree && (notification || overlay != Overlay.NONE || music && focused);
     }
 
+    /** Keep the low-power MCU pinch callback alive for wake fallback, even outside hands-free mode. */
+    static boolean nativePinchListenerRequired(boolean enabled, boolean wakeEnabled,
+                                               boolean handsFree, boolean interactive) {
+        return enabled && (wakeEnabled || handsFree && interactive);
+    }
+
+    /** Waking is only a fallback while the watch is worn and the service is not fully interactive. */
+    static boolean nativePinchMayWake(boolean enabled, boolean wakeEnabled, boolean worn,
+                                      boolean interactive, boolean cooldownElapsed) {
+        return enabled && wakeEnabled && worn && !interactive && cooldownElapsed;
+    }
+
     // Gesture prefs key suffixes (GESTURE_SHAKE="" keeps existing keys unchanged).
     static final String GESTURE_SHAKE = "";
     static final String GESTURE_FLICK = ".flick";
@@ -72,6 +97,7 @@ final class WristGestureRules {
             "不触发", "确认", "进入焦点", "下滑", "下一页／项", "上一页／项", "返回", "横晃返回／应用列表", "回表盘", "最近任务", "截图", "打开应用"};
 
     static int[] actions(String rule) {
+        if (WECHAT_CALL.equals(rule)) return new int[]{INHERIT, ANSWER_CALL, DECLINE_CALL};
         if (GLOBAL.equals(rule)) return ACTION_VALUES;
         boolean face = WATCH_FACE.equals(rule);
         int[] choices = java.util.Arrays.copyOf(ACTION_VALUES, ACTION_VALUES.length + (face ? 2 : 1));
@@ -85,6 +111,9 @@ final class WristGestureRules {
     }
 
     static String actionLabel(String rule, int action) {
+        if (action == ANSWER_CALL) return ANSWER_CALL_LABEL;
+        if (action == DECLINE_CALL) return DECLINE_CALL_LABEL;
+        if (WECHAT_CALL.equals(rule) && action == INHERIT) return "保持原动作";
         if (action == SWIPE_UP_NOTIFICATIONS) return "上滑通知中心";
         if (action == INHERIT) return rule.startsWith(APP_PREFIX) || NOTIFICATIONS.equals(rule) ? "跟随场景" : "跟随全局";
         for (int i = 0; i < ACTION_VALUES.length; i++) {
@@ -132,6 +161,47 @@ final class WristGestureRules {
         }
     }
 
+    static Gesture mappedGesture(Gesture gesture, boolean reverseFlip) {
+        if (!reverseFlip) return gesture;
+        if (gesture == Gesture.FLIP) return Gesture.FLIP_DOWN;
+        if (gesture == Gesture.FLIP_DOWN) return Gesture.FLIP;
+        return gesture;
+    }
+
+    static boolean recoverableFlip(Gesture gesture, boolean handsFree, boolean focused,
+                                    boolean face, boolean horizontal, long sinceWake) {
+        return gesture.isFlip() && handsFree && !focused && face && !horizontal
+                && sinceWake >= 0 && sinceWake <= 1200;
+    }
+
+    static boolean retrySensors(long elapsed, boolean fresh, boolean tried) {
+        return elapsed >= 650 && !fresh && !tried;
+    }
+
+    static int pinchPageAction(int action, boolean swipeDown) {
+        return swipeDown && action == NEXT ? SCROLL_DOWN : action;
+    }
+
+    static int pinchPageAction(int action, boolean swipeDown, boolean notificationScene) {
+        return pinchPageAction(action, swipeDown && !notificationScene);
+    }
+
+    static int pinchActionOrDefault(int action, boolean focused, boolean watchFace,
+                                    boolean explicitBinding) {
+        return action != NONE || focused || watchFace || explicitBinding ? action : NEXT;
+    }
+
+    static int resolvePinchAction(int configured, boolean handsFree, boolean focused,
+                                  boolean watchFace, boolean explicitBinding) {
+        if (focused) return CONFIRM;
+        if (handsFree) return NEXT;
+        return pinchActionOrDefault(configured, false, watchFace, explicitBinding);
+    }
+
+    static boolean focusedMusicPinchPriority(boolean focusedMusic, int action) {
+        return focusedMusic && action == CONFIRM;
+    }
+
     static boolean flipAfterMotion(long sinceFlipMs, float strength) {
         return sinceFlipMs >= 0 && sinceFlipMs < 1250 && strength < 2.4f;
     }
@@ -166,10 +236,13 @@ final class WristGestureRules {
     static int configuredAction(String rule, String suffix, java.util.function.ToIntFunction<String> saved) {
         int action = saved.applyAsInt(rule);
         if (action != UNSET) return action;
-        if (GLOBAL.equals(rule)) return suffix.isEmpty() ? BACK : NONE;
+        if (GLOBAL.equals(rule)) return suffix.isEmpty() ? BACK
+                : GESTURE_PINCH.equals(suffix) ? NEXT : NONE;
         if (WATCH_FACE.equals(rule) && suffix.isEmpty() && saved.applyAsInt(GLOBAL) == UNSET) return NONE;
         return INHERIT;
     }
+
+    static boolean callAction(int action) { return action == ANSWER_CALL || action == DECLINE_CALL; }
 
     static String effectiveRule(String location, String foreground,
                                 java.util.function.ToIntFunction<String> action) {
@@ -184,7 +257,7 @@ final class WristGestureRules {
         return location.isEmpty() || action.applyAsInt(location) == INHERIT ? GLOBAL : location;
     }
 
-    static int notificationPinchDefault(boolean legacyEnabled) { return legacyEnabled ? NEXT : NONE; }
+    static int notificationPinchDefault(boolean legacyEnabled) { return NEXT; }
 
     static boolean realWatchFace(int watchFaceFlag, boolean notifications, boolean controls, boolean shortcuts) {
         return watchFaceFlag == 1 && !notifications && !controls && !shortcuts;

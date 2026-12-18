@@ -14,9 +14,12 @@ tests=(
  dev.ohealth.bridge.fluid.HonorMilestoneTrackerTest
  dev.ohealth.bridge.fluid.HonorCardFilterTest
  dev.ohealth.bridge.fluid.TransitWatchTextTest
+ dev.ohealth.bridge.fluid.TransitAlertsTest
+ dev.ohealth.bridge.wechat.CallReadinessTest
  dev.ohealth.bridge.installer.InstallTargetTest
  dev.ohealth.bridge.sleep.SnoreSessionTest
  dev.ohealth.bridge.watchcard.WatchCardStatusTest
+ dev.ohealth.bridge.watchcard.RelayRecoveryGateTest
  dev.ohealth.bridge.widget.ResponsiveWidgetTest
  dev.ohealth.bridge.battery.ChargeCycleTest
 )
@@ -32,10 +35,10 @@ wrist="$ROOT/watch-local/src/dev/ohealth/watchlocal"
 wrist_tests="$ROOT/watch-local/tests/dev/ohealth/watchlocal"
 javac -encoding UTF-8 -d "$TEST_CLASSES" \
  "$wrist/Gesture.java" "$wrist/WristGestureRules.java" "$wrist/WristGestureProfile.java" \
- "$wrist/WristTurnDetector.java" "$wrist/WristFlickDetector.java" "$wrist/WristFlipDetector.java" "$wrist/WristFlipRecording.java" "$wrist/WristMotionGate.java" \
+ "$wrist/WristTurnDetector.java" "$wrist/WristFlickDetector.java" "$wrist/WristFlipDetector.java" "$wrist/WristFlipRecording.java" "$wrist/WristMotionGate.java" "$wrist/WristWorkoutProfile.java" \
  "$wrist_tests/WristTurnDetectorTest.java" "$wrist_tests/WristGestureDetectorTest.java" \
- "$wrist_tests/WristGestureProfileTest.java"
-for name in WristTurnDetectorTest WristGestureDetectorTest WristGestureProfileTest; do
+ "$wrist_tests/WristGestureProfileTest.java" "$wrist_tests/WristWakeTest.java"
+for name in WristTurnDetectorTest WristGestureDetectorTest WristGestureProfileTest WristWakeTest; do
  java -cp "$TEST_CLASSES" "dev.ohealth.watchlocal.$name"
 done
 python3 "$ROOT/tests/check_editions.py"

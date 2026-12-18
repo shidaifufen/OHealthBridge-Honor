@@ -27,8 +27,23 @@ public final class WristGestureActivity extends WatchPage {
         toggle(controls, "手势控制", WristGestureService.ENABLED, false);
         serviceStatus = body(controls, "");
         toggle(controls, "免触屏模式", WristGestureService.HANDS_FREE, false);
+        body(controls, "免触屏使用固定动作。自定义页面绑定请关闭此模式后使用。蓝框内双指优先确认，部分固件仍会同时切歌。");
         toggle(controls, "手势响应提示", WristGestureService.SHOW_INDICATOR, true);
-        body(controls, "表盘上翻腕进通知中心，下翻腕进控制中心。下甩腕切换左右翻页。其他页面下甩开启或退出焦点，双指轻点确认蓝框。横晃一次返回，连续两次打开应用列表。表盘双指轻点可进入正在播放的手机音乐。");
+        toggle(controls, "跟随系统运动", WristGestureService.AUTO_WORKOUT, true);
+        body(controls, "开始骑行、跑步、健走或游泳后自动选用识别参数。运动结束后自动恢复。");
+        toggle(controls, "手动骑行抗颠簸", WristGestureService.CYCLING, false);
+        body(controls, "系统没有识别到运动项目时，仍可手动使用骑行参数。");
+        toggle(controls, "反转上下翻腕动作", WristGestureService.REVERSE_FLIPS, false);
+        body(controls, "交换上翻腕与下翻腕的绑定。校准仍按实际手腕方向录入。");
+        toggle(controls, "双指轻点翻页改为下滑", WristGestureService.PINCH_SWIPE_DOWN, false);
+        body(controls, "没有焦点且系统未占用双指动作时，默认向上滑翻页；通知中心也保留上滑翻页。焦点模式下双指轻触只确认当前选项。");
+        body(controls, "音乐页进入焦点后，临时屏蔽系统双指切歌，退出焦点或服务恢复时还原原设置。");
+        toggle(controls, "原生双指轻触唤醒", WristGestureService.PINCH_WAKE, true);
+        body(controls, "手势难识别时，息屏状态下可用原生双指轻触强制唤醒并回到表盘。备用监听独立于免触屏模式，不改变亮屏后的双指绑定，仍遵守仅佩戴时响应设置。");
+        body(controls, "把双指轻点的「下一页／项」改为向下滑。仍可确认焦点或进入表盘智能任务。");
+        toggle(controls, "仅佩戴时响应", WristGestureService.WORN_ONLY, true);
+        body(controls, "关闭后，手表不在手腕上也会响应手势，适合放在桌上或固定支架使用。");
+        body(controls, "表盘默认上翻腕进通知中心、下翻腕进控制中心。下甩腕切换左右翻页，在侧卡片再下甩会回表盘并恢复上下滑。其他页面下甩开启或退出焦点。横晃一次返回，连续两次打开应用列表。");
 
         LinearLayout gestures = card(root);
         for (Gesture gesture : Gesture.values()) {

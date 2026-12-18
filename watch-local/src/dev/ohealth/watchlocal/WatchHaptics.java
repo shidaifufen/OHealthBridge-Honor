@@ -39,6 +39,12 @@ final class WatchHaptics {
    edit.apply();
   }
   String fingerprint=kind+"|"+event.optString("key","");long now=SystemClock.elapsedRealtime();
+  if (kind.equals("call")) {
+   boolean ringing=event.optBoolean("ringing",false);
+   android.os.Handler h=new android.os.Handler(android.os.Looper.getMainLooper());
+   h.post(()->WeChatCallActivity.notifyCallState(c, ringing));
+   Bundle callResult=new Bundle();callResult.putBoolean("ok",true);callResult.putString("message","call_delivered");return callResult;
+  }
   received.entrySet().removeIf(e->now-e.getValue()>120000);
   boolean duplicate=received.containsKey(requestId)||(fingerprint.equals(lastEvent)&&now-lastAt<2500);
   received.put(requestId,now);if(received.size()>128){String oldest=null;long time=Long.MAX_VALUE;for(java.util.Map.Entry<String,Long> e:received.entrySet())if(e.getValue()<time){oldest=e.getKey();time=e.getValue();}received.remove(oldest);}
