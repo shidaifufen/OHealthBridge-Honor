@@ -330,7 +330,7 @@ public final class WristTurnDetectorTest {
                 "Fluid Cloud suspends the watch-face navigation session");
         check(WristGestureRules.canSwitchFaceAxis(true, false, false), "downward flick can enter face paging");
         check(WristGestureRules.canSwitchFaceAxis(false, true, true), "downward flick can exit paging from a side card");
-        check(!WristGestureRules.canSwitchFaceAxis(false, false, true), "an inactive side card still uses page focus");
+        check(WristGestureRules.canSwitchFaceAxis(false, false, true), "a side card switches axes in place in either direction");
         check(!WristGestureRules.canSwitchFaceAxis(false, true, false), "an unrelated page cannot switch the face axis");
         check(WristGestureRules.mappedGesture(Gesture.FLIP, true) == Gesture.FLIP_DOWN
                 && WristGestureRules.mappedGesture(Gesture.FLIP_DOWN, true) == Gesture.FLIP,
@@ -338,15 +338,24 @@ public final class WristTurnDetectorTest {
         check(WristGestureRules.mappedGesture(Gesture.FLICK_DOWN, true) == Gesture.FLICK_DOWN
                 && WristGestureRules.mappedGesture(Gesture.FLIP, false) == Gesture.FLIP,
                 "flip reversal leaves other gestures and the default unchanged");
-        check(WristGestureRules.pinchPageAction(WristGestureRules.NEXT, true) == WristGestureRules.SCROLL_DOWN,
-                "pinch paging can be converted to downward swipe");
-        check(WristGestureRules.pinchPageAction(WristGestureRules.NEXT, false) == WristGestureRules.NEXT
-                && WristGestureRules.pinchPageAction(WristGestureRules.CONFIRM, true) == WristGestureRules.CONFIRM,
-                "pinch option preserves default paging and focus confirmation");
-        check(WristGestureRules.pinchPageAction(WristGestureRules.NEXT, true, true) == WristGestureRules.NEXT,
-                "notification-center default stays an upward page swipe even when global down mode is selected");
-        check(WristGestureRules.SwipeDirection.page(false, true) == WristGestureRules.SwipeDirection.UP,
-                "default forward pinch paging is an upward swipe");
+        int next = WristGestureRules.NEXT;
+        for (boolean reverse : new boolean[]{false, true}) {
+            check(WristGestureRules.pinchPageAction(next, false, true, false, reverse, false)
+                    == WristGestureRules.PAGE_UP_STROKE, "card always moves to later content");
+            check(WristGestureRules.pinchPageAction(next, false, false, true, reverse, false)
+                    == WristGestureRules.PAGE_UP_STROKE, "notifications page forward");
+            check(WristGestureRules.pinchPageAction(WristGestureRules.CONFIRM, false, true, false, reverse, false)
+                    == WristGestureRules.CONFIRM, "focus confirmation wins");
+            check(WristGestureRules.pinchPageAction(next, true, false, false, reverse, false)
+                    == next, "face shortcut priority");
+        }
+        check(WristGestureRules.pinchPageAction(next, false, false, false, false, false)
+                == WristGestureRules.PAGE_UP_STROKE, "apps default to next page");
+        check(WristGestureRules.pinchPageAction(next, false, false, false, true, false)
+                == WristGestureRules.SCROLL_DOWN, "app opt-in to previous page");
+        WristGestureRules.SwipeDirection stroke = WristGestureRules.SwipeDirection.page(false, true);
+        check(!stroke.horizontal && stroke.start(46, 374) > 350 && stroke.end(46, 374) < 115,
+                "466px round display: next page drags from lower half to upper half");
     }
 
     private static void check(boolean pass, String reason) {

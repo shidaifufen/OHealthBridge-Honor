@@ -5,7 +5,7 @@ final class WristGestureRules {
     static final int NONE = 0, BACK = 1, OPEN_APP = 2, HOME = 3, INHERIT = 4,
                      SCROLL_DOWN = 5, RECENT = 6, SCREENSHOT = 7,
                      NEXT = 8, CONFIRM = 9, PREV = 10, SWIPE_UP_NOTIFICATIONS = 11, ENTER_FOCUS = 12, BACK_OR_HOME = 13,
-                     ANSWER_CALL = 14, DECLINE_CALL = 15;
+                     ANSWER_CALL = 14, DECLINE_CALL = 15, PAGE_UP_STROKE = 16;
 
     // Location rule keys.
     static final int UNSET = -1;
@@ -48,7 +48,7 @@ final class WristGestureRules {
     }
 
     static boolean canSwitchFaceAxis(boolean face, boolean horizontal, boolean card) {
-        return face || horizontal && card;
+        return face || card;
     }
 
     static boolean appListBack(boolean appList, Overlay overlay) {
@@ -75,6 +75,12 @@ final class WristGestureRules {
     static boolean nativePinchListenerRequired(boolean enabled, boolean wakeEnabled,
                                                boolean handsFree, boolean interactive) {
         return enabled && (wakeEnabled || handsFree && interactive);
+    }
+
+    static final String FLUID_SHORTCUT = "com.oplus.fluidcloud/com.oplus.fluidcloud.CardService";
+
+    static boolean pinchOnlyWakes(boolean interactive, long sinceDisplayOn, long sinceWakeRequest) {
+        return !interactive || sinceDisplayOn < 850 || sinceWakeRequest < 850;
     }
 
     /** Waking is only a fallback while the watch is worn and the service is not fully interactive. */
@@ -111,6 +117,7 @@ final class WristGestureRules {
     }
 
     static String actionLabel(String rule, int action) {
+        if (action == PAGE_UP_STROKE) return "下一页";
         if (action == ANSWER_CALL) return ANSWER_CALL_LABEL;
         if (action == DECLINE_CALL) return DECLINE_CALL_LABEL;
         if (WECHAT_CALL.equals(rule) && action == INHERIT) return "保持原动作";
@@ -178,12 +185,17 @@ final class WristGestureRules {
         return elapsed >= 650 && !fresh && !tried;
     }
 
-    static int pinchPageAction(int action, boolean swipeDown) {
-        return swipeDown && action == NEXT ? SCROLL_DOWN : action;
+    static boolean raiseMayWake(boolean worn, boolean systemLift, boolean quietMode,
+                                boolean locked, long eventAgeMs, long sinceWakeMs) {
+        return worn && systemLift && !quietMode && !locked
+                && eventAgeMs >= 0 && eventAgeMs <= 600 && sinceWakeMs >= 2500;
     }
 
-    static int pinchPageAction(int action, boolean swipeDown, boolean notificationScene) {
-        return pinchPageAction(action, swipeDown && !notificationScene);
+    static int pinchPageAction(int action, boolean face, boolean card, boolean notification,
+                               boolean reverse, boolean specialPage) {
+        if (action != NEXT || face || specialPage) return action;
+        if (card || notification || !reverse) return PAGE_UP_STROKE;
+        return SCROLL_DOWN;
     }
 
     static int pinchActionOrDefault(int action, boolean focused, boolean watchFace,
@@ -216,6 +228,14 @@ final class WristGestureRules {
             this.forward = forward;
         }
 
+        float start(float origin, float length) {
+            return origin + length * (forward ? .97f : .03f);
+        }
+
+        float end(float origin, float length) {
+            return origin + length * (forward ? .03f : .97f);
+        }
+
         static SwipeDirection page(boolean horizontal, boolean forward) {
             if (horizontal) return forward ? LEFT : RIGHT;
             return forward ? UP : DOWN;
@@ -243,6 +263,13 @@ final class WristGestureRules {
     }
 
     static boolean callAction(int action) { return action == ANSWER_CALL || action == DECLINE_CALL; }
+
+    static int incomingShortcut(Gesture gesture, boolean enabled, boolean focusedInvitation) {
+        if (!enabled || !focusedInvitation) return INHERIT;
+        if (gesture == Gesture.PINCH) return ANSWER_CALL;
+        if (gesture == Gesture.DOUBLE_SHAKE) return DECLINE_CALL;
+        return INHERIT;
+    }
 
     static String effectiveRule(String location, String foreground,
                                 java.util.function.ToIntFunction<String> action) {

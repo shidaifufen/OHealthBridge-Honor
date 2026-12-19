@@ -21,6 +21,7 @@ public final class RelayService extends Service {
  private volatile BluetoothServerSocket failedListener;
  private volatile long helloFailedAt;
  private boolean watchingState;
+ private PhoneCallInbox callInbox;
  private final BroadcastReceiver bluetoothState=new BroadcastReceiver(){public void onReceive(Context c,Intent i){
   int state=i.getIntExtra(BluetoothAdapter.EXTRA_STATE,-1);
   if(state==BluetoothAdapter.STATE_ON)startListener();
@@ -37,6 +38,16 @@ public final class RelayService extends Service {
   }
   if(active){startListener();return START_STICKY;}
   if(!watch&&CompanionFeatures.has(this,CompanionFeatures.VOICE)){
+   if (Build.VERSION.SDK_INT >= 34 && callInbox == null) {
+    try {
+     PhoneCallInbox inbox = new PhoneCallInbox();
+     registerReceiver(inbox, new IntentFilter(dev.ohealth.transfer.CallDelivery.ACTION), RECEIVER_EXPORTED);
+     callInbox = inbox;
+     Log.i("WatchVoiceCall", "foreground_inbox_ready");
+    } catch (RuntimeException failure) {
+     Log.w("WatchVoiceCall", "foreground_inbox_unavailable " + failure.getClass().getSimpleName());
+    }
+   }
    try{CompanionCallService.registerPhoneAccount(this);}
    catch(RuntimeException failure){Log.w("WatchVoiceCall","phone_account_register_failed "+failure.getClass().getSimpleName());}
   }
@@ -90,9 +101,15 @@ public final class RelayService extends Service {
      ||(pair.role.equals("watch")?!mode.equals("haptic"):!(mode.equals("match")||mode.equals("execute")||mode.equals("probe")||mode.equals("endpoint")||mode.equals("call_answer")||mode.equals("call_decline"))))throw new SecurityException("invalid request");
    Bundle extras=new Bundle();extras.putString("id",id);extras.putString("query",query);extras.putString("mode",mode);
    RelayTrace.mark(this,"phone","provider:"+mode);
+   Runnable confirmed = ("call_answer".equals(mode) || "call_decline".equals(mode))
+           ? CompanionCallService.watchControlStarted(query) : null;
    phase="provider";Bundle result=pair.role.equals("watch")?WatchHaptics.accept(this,query,id):getContentResolver().call(Uri.parse("content://dev.ohealth.bridge.watch.voice"),mode.equals("endpoint")?"endpoint":"voice",null,extras);
    JSONObject reply=new JSONObject().put("version",1).put("nonce",nonce).put("id",id).put("matched",result!=null&&result.getBoolean("matched",false)).put("ok",result!=null&&result.getBoolean("ok",false)).put("message",result==null?"手机接口未返回结果":result.getString("message","手机接口未返回结果"));
-   phase="response";Wire.write(out,pair.key,"response",reply);RelayTrace.mark(this,"phone","reply:"+mode+":"+reply.getBoolean("ok"));Log.i("WatchVoiceRelay","completed mode="+mode+" matched="+reply.getBoolean("matched")+" ok="+reply.getBoolean("ok"));
+   phase="response";
+   Wire.write(out,pair.key,"response",reply);
+   if (confirmed != null && reply.getBoolean("ok")) confirmed.run();
+   RelayTrace.mark(this,"phone","reply:"+mode+":"+reply.getBoolean("ok"));
+   Log.i("WatchVoiceRelay","completed mode="+mode+" matched="+reply.getBoolean("matched")+" ok="+reply.getBoolean("ok"));
   }catch(Exception e){RelayTrace.mark(this,"phone","error:"+phase+":"+e.getClass().getSimpleName());Log.w("WatchVoiceRelay","request ended: "+phase+":"+e.getClass().getSimpleName());
    if(e instanceof IOException&&phase.equals("hello"))recoverListener(listener);
   }
@@ -108,5 +125,15 @@ public final class RelayService extends Service {
   }
   failedListener=listener;helloFailedAt=now;
  }
- public void onDestroy(){if(instance==this)instance=null;active=false;running=false;if(watchingState){unregisterReceiver(bluetoothState);watchingState=false;}try{if(server!=null)server.close();}catch(Exception ignored){}clients.shutdownNow();timeouts.shutdownNow();super.onDestroy();}
+ public void onDestroy(){
+  if(instance==this)instance=null;
+  active=false;
+  running=false;
+  if (callInbox != null) unregisterReceiver(callInbox);
+  if(watchingState){unregisterReceiver(bluetoothState);watchingState=false;}
+  try{if(server!=null)server.close();}catch(Exception ignored){}
+  clients.shutdownNow();
+  timeouts.shutdownNow();
+  super.onDestroy();
+ }
 }

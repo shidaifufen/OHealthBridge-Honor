@@ -40,6 +40,11 @@ final class WristFlipRecording {
         this.limit = limit;
     }
 
+    void observeRest(long now, float wx, float wy, float wz) {
+        if (size(wx, wy, wz) < REST_RATE) update(now, wx, wy, wz);
+        else discardSequence();
+    }
+
     boolean update(long now, float wx, float wy, float wz) {
         long dt = now - previous;
         previous = now;

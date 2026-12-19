@@ -41,12 +41,14 @@ final class WristMotion implements SensorEventListener {
     private final EnumMap<Gesture, WristFlipRecording> recordings = new EnumMap<>(Gesture.class);
     private boolean recordingOnly;
     private float gx, gy, gz;
-    private long readyAt, lastAccelAt;
+    private long readyAt, lastAccelAt, lastGyroAt;
 
     boolean armed() { return motionArmed; }
 
     boolean hasFreshSample() {
-        return lastAccelAt != 0 && android.os.SystemClock.elapsedRealtime() - lastAccelAt < 500;
+        long now = android.os.SystemClock.elapsedRealtime();
+        return lastAccelAt != 0 && now - lastAccelAt < 500
+                && (recordings.isEmpty() || lastGyroAt != 0 && now - lastGyroAt < 500);
     }
     private long lastRejectedAt, lastFlipAt = -1;
 
@@ -201,7 +203,7 @@ final class WristMotion implements SensorEventListener {
                         this::detectorEvent, gesture == Gesture.FLIP_DOWN));
             }
         }
-        readyAt = lastAccelAt = 0;
+        readyAt = lastAccelAt = lastGyroAt = 0;
         lastFlipAt = -1;
         if (motionGate != null) {
             Sensor offBody = sensors.getDefaultSensor(Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT, true);
@@ -275,7 +277,13 @@ final class WristMotion implements SensorEventListener {
         }
         float x = event.values[0], y = event.values[1], z = event.values[2];
         if (event.sensor.getType() == Sensor.TYPE_GYROSCOPE) {
-            if (motionGate != null && !motionArmed) return;
+            lastGyroAt = now;
+            if (motionGate != null && !motionArmed) {
+                // Let the gyro learn rest while the accelerometer settles. Never
+                // carry a rotation from the lift itself into the first gesture.
+                for (WristFlipRecording detector : recordings.values()) detector.observeRest(now, x, y, z);
+                return;
+            }
             for (Map.Entry<Gesture, WristFlipRecording> item : recordings.entrySet()) {
                 WristFlipRecording detector = item.getValue();
                 boolean hit = detector.update(now, x, y, z);

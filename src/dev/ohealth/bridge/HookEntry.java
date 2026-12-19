@@ -41,7 +41,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam;
 public class HookEntry extends XposedModule {
 
     public static final String TARGET_PKG = "com.heytap.health";
-    public static final String MODULE_VERSION = "2.94.2-honor.46";
+    public static final String MODULE_VERSION = "2.94.2-honor.60-dev";
     private static final String TAG = "OHealthBridge";
     private static boolean sNotified = false;
     private static boolean sInstalled = false;
@@ -79,6 +79,7 @@ public class HookEntry extends XposedModule {
         if ("com.android.systemui".equals(param.getPackageName()) && "com.android.systemui".equals(sProcessName)) {
             if (full()) dev.ohealth.bridge.earbuds.EarbudsNotificationExpansion.install(param.getClassLoader());
             if (forwarding()) {
+                dev.ohealth.bridge.music.HonorMusicArtwork.install(param.getClassLoader());
                 dev.ohealth.bridge.fluid.HonorCapsuleSource.install(param.getClassLoader(), full());
                 dev.ohealth.bridge.fluid.HonorTransitCapsule.install(param.getClassLoader());
             }
@@ -101,8 +102,6 @@ public class HookEntry extends XposedModule {
         if (full()) {
             if (dev.ohealth.bridge.earbuds.HonorEarbudsSource.PACKAGE.equals(param.getPackageName()))
                 dev.ohealth.bridge.earbuds.HonorEarbudsSource.install(this, param.getClassLoader());
-            if ("com.tencent.mm".equals(param.getPackageName()))
-                dev.ohealth.bridge.scan.WeChatScanHook.install(this, param.getClassLoader());
             if (dev.ohealth.bridge.wechat.WeChatCallHook.PACKAGE.equals(param.getPackageName())
                     && param.getPackageName().equals(sProcessName)) {
                 dev.ohealth.bridge.wechat.WeChatCallHook.install(this, param.getClassLoader());

@@ -1,6 +1,8 @@
-# 荣耀本地适配开发版
+# 荣耀适配说明与历史记录
 
-基于 18wake/OHealthBridge `46fa7e0dc48e8caf34450df24dff92f0fcae07d3`，当前版本 `2.94.2-honor.23`（124）。各历史记录保留其验收时间。
+当前开发源码为 `2.94.2-honor.60-dev`（161），伴随源码为 `0.68-dev`（68）。按功能整理的用法、组件依赖和当前验收状态见根目录 README 与当前发布状态。本文件保留 honor.3 至 honor.23 的历史适配记录，各节版本号和验证范围对应当时环境。[功能手册](README.md) · [当前状态](docs/RELEASE_STATUS.md)
+
+项目基于 18wake/OHealthBridge `46fa7e0dc48e8caf34450df24dff92f0fcae07d3`。
 
 适配环境：HONOR LDY-AN00，MagicOS 11 / Android 17（API 37），LSPosed 2.2.1 / API 102；荣耀相机 171.0.1.300、OPPO 健康 6.13.2、米家直连 1.4.6-coui。已连接 OPPO Watch X3。内部接口按这些版本分析，不承诺其他版本兼容。
 

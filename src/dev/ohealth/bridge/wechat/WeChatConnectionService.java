@@ -31,9 +31,6 @@ public final class WeChatConnectionService extends ConnectionService {
     private static final int FOREGROUND_NOTIFICATION = 0x4f485443;
     private static final long STABLE_RINGING_MS = 600;
     private static final long BIND_RETRY_MS = 700;
-    // Watch X3 rejects empty CLCC numbers, 11 zeroes, and addresses over 13 digits.
-    // This placeholder identifies the incoming connection without exposing a phone number.
-    private static final Uri HFP_INCOMING_ADDRESS = Uri.fromParts(PhoneAccount.SCHEME_TEL, "000000000000", null);
     private static final Binder SERVICE_OWNER = new Binder();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile Incoming pending;
@@ -137,7 +134,6 @@ public final class WeChatConnectionService extends ConnectionService {
         Bundle extras = new Bundle();
         extras.putBoolean("video", video);
         extras.putString(WeChatCallHook.CALL_ID, id);
-        extras.putParcelable(TelecomManager.EXTRA_INCOMING_CALL_ADDRESS, HFP_INCOMING_ADDRESS);
         try {
             if (telecom == null) throw new IllegalStateException("Telecom unavailable");
             registerPhoneAccount(context);
@@ -153,6 +149,7 @@ public final class WeChatConnectionService extends ConnectionService {
 
     static boolean reserveIncomingCall(String id, long remaining, boolean direct,
                                        PendingIntent answer, PendingIntent decline, ResultReceiver result) {
+        if (!CallReadiness.hasControls(direct, answer != null, decline != null)) return false;
         Incoming previous = pending;
         long now = SystemClock.elapsedRealtime();
         if (previous != null && now < previous.expires) {
@@ -219,8 +216,7 @@ public final class WeChatConnectionService extends ConnectionService {
         }
         boolean video = extras.getBoolean("video");
         WeChatConnection result = new WeChatConnection(getApplicationContext(), call, video);
-        result.setAddress(HFP_INCOMING_ADDRESS, TelecomManager.PRESENTATION_ALLOWED);
-        result.setCallerDisplayName(video ? "微信视频来电" : "微信语音来电", TelecomManager.PRESENTATION_ALLOWED);
+        result.setCallerDisplayName(dev.ohealth.transfer.CallLabel.DEFAULT, TelecomManager.PRESENTATION_ALLOWED);
         result.setRinging();
         connection = result;
         Log.i(TAG, "telecom_call_ringing");

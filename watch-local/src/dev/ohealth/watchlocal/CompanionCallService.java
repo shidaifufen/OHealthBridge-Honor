@@ -7,7 +7,12 @@ import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.net.Uri;
+import dev.ohealth.transfer.CallLabel;
+import dev.ohealth.transfer.CallHistory;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.UUID;
+import org.json.JSONObject;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
@@ -31,17 +36,33 @@ public final class CompanionCallService extends ConnectionService {
     private static final int FOREGROUND_NOTIFICATION = 0x4f485443;
     private static final long STABLE_RINGING_MS = 600;
     private static final long BIND_RETRY_MS = 700;
-    // Watch X3 rejects empty CLCC numbers, 11 zeroes, and addresses over 13 digits.
-    // This placeholder identifies the incoming connection without exposing a phone number.
-    private static final Uri HFP_INCOMING_ADDRESS = Uri.fromParts(PhoneAccount.SCHEME_TEL, "000000000000", null);
+    private static final ExecutorService WATCH = Executors.newSingleThreadExecutor();
     private static final Binder SERVICE_OWNER = new Binder();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final CallHistory directHistory = new CallHistory();
     private static volatile Incoming pending;
+    private static Invitation invitation;
     private static WeChatConnection connection;
     private static CompanionCallService foregroundHost;
     private Incoming foregroundCall;
 
+    private static final class Invitation {
+        final String id, name;
+        final ResultReceiver result;
+        final long at = SystemClock.elapsedRealtime();
+
+        Invitation(String id, String name, ResultReceiver result) {
+            this.id = id;
+            this.name = name;
+            this.result = result;
+        }
+    }
+
     private static final class Incoming {
+        final Context app;
+        final boolean video;
+        volatile String name;
+        boolean watchReady, watchRequested;
         final String id;
         final long started;
         final long expires;
@@ -52,9 +73,14 @@ public final class CompanionCallService extends ConnectionService {
         boolean retryStarted;
         volatile String directId;
         long lastControl = -1_500;
+        volatile boolean watchControlStarted;
+        volatile boolean replyWritten;
 
-        Incoming(String id, long remaining, boolean direct, PendingIntent answer, PendingIntent decline,
-                 ResultReceiver result) {
+        Incoming(Context context, String id, long remaining, boolean direct, PendingIntent answer, PendingIntent decline,
+                 ResultReceiver result, String name, boolean video) {
+            this.app = context.getApplicationContext();
+            this.name = name;
+            this.video = video;
             this.id = id;
             started = SystemClock.elapsedRealtime();
             expires = started + remaining;
@@ -142,7 +168,6 @@ public final class CompanionCallService extends ConnectionService {
         Bundle extras = new Bundle();
         extras.putBoolean("video", video);
         extras.putString(CompanionCallState.CALL_ID, id);
-        extras.putParcelable(TelecomManager.EXTRA_INCOMING_CALL_ADDRESS, HFP_INCOMING_ADDRESS);
         try {
             if (telecom == null) throw new IllegalStateException("Telecom unavailable");
             registerPhoneAccount(context);
@@ -156,40 +181,172 @@ public final class CompanionCallService extends ConnectionService {
         }
     }
 
-    static boolean reserveIncomingCall(String id, long remaining, boolean direct,
-                                       PendingIntent answer, PendingIntent decline, ResultReceiver result) {
-        Incoming previous = pending;
-        long now = SystemClock.elapsedRealtime();
-        if (previous != null && now < previous.expires) {
-            if (now - previous.started <= 2_000) {
-                if (direct && previous.directId == null) previous.directId = id;
-                if (result != null && previous.direct && previous.result == null) {
-                    previous.result = result;
-                }
-                confirmIfUsable(previous);
+    static boolean attachInvitation(String id, String name, ResultReceiver result) {
+        if (result == null) return false;
+        MAIN.post(() -> {
+            Invitation next = new Invitation(id, name, result);
+            Incoming call = pending;
+            if (call != null && call.direct && next.at - call.started < 2200 && call.result == null) {
+                attach(call, next);
+                return;
             }
-            return false;
-        }
-        if (previous != null) endCurrentCall(previous.id, previous.direct);
-        pending = new Incoming(id, remaining, direct, answer, decline, result);
-        MAIN.postDelayed(() -> endCurrentCall(id, direct), remaining);
+            invitation = next;
+            MAIN.postDelayed(() -> {
+                if (invitation == next) {
+                    invitation = null;
+                    next.result.send(CompanionCallState.TELECOM_FAILED, Bundle.EMPTY);
+                }
+            }, 1700);
+        });
         return true;
     }
 
+    private static void attach(Incoming call, Invitation notice) {
+        invitation = null;
+        call.result = notice.result;
+        if (!CallLabel.DEFAULT.equals(notice.name)) call.name = notice.name;
+        if (call.watchReady) signal(call, true);
+        else confirmIfUsable(call);
+    }
+
+    static void reserveIncomingCall(Context context, String id, long remaining, boolean direct,
+                                    PendingIntent answer, PendingIntent decline, ResultReceiver result,
+                                    String name, boolean video) {
+        if (!CallReadiness.hasControls(direct, answer != null, decline != null)) return;
+        Incoming next = new Incoming(context, id, remaining, direct, answer, decline, result, name, video);
+        MAIN.post(() -> start(next));
+    }
+
+    private static void start(Incoming next) {
+        Incoming previous = pending;
+        long now = SystemClock.elapsedRealtime();
+        if (now >= next.expires) return;
+        if (next.direct && !directHistory.first(next.id, now, next.expires)) {
+            Log.i(TAG, "ignored duplicate or withdrawn invitation");
+            return;
+        }
+        if (previous != null && now < previous.expires && now - previous.started <= 2200) {
+            if (next.id.equals(previous.id)) return;
+            if (next.direct != previous.direct) {
+                if (next.direct) previous.directId = next.id;
+                else attach(previous, new Invitation(next.id, next.name, next.result));
+                return;
+            }
+        }
+        if (previous != null) endCurrentCall(previous.id, previous.direct);
+        BootReceiver.restore(next.app, null);
+        pending = next;
+        if (next.direct && invitation != null && now - invitation.at < 1700) attach(next, invitation);
+        MAIN.postDelayed(() -> endCurrentCall(next.id, next.direct), next.expires - now);
+        // Give the native name row time to arrive before presenting the card once.
+        MAIN.postDelayed(() -> {
+            if (pending != next) return;
+            next.watchRequested = true;
+            WATCH.execute(() -> deliver(next, true));
+        }, CallLabel.DEFAULT.equals(next.name) ? 320 : 0);
+    }
+
+    private static void deliver(Incoming call, boolean ringing) {
+        deliver(call, ringing, true);
+    }
+
+    private static void deliver(Incoming call, boolean ringing, boolean mayRetry) {
+        if (ringing && pending != call) return;
+        boolean displayed = false;
+        try {
+            long now = System.currentTimeMillis();
+            long remaining = call.expires - SystemClock.elapsedRealtime();
+            if (ringing && remaining <= 0) return;
+            JSONObject message = new JSONObject().put("kind", "call").put("at", now)
+                    .put("ringing", ringing).put("video", call.video)
+                    .put("expires", now + remaining).put("call_id", call.id);
+            if (ringing) message.put(CallLabel.EXTRA, call.name);
+            JSONObject reply = RelayClient.request(call.app, message.toString(), "haptic", UUID.randomUUID().toString());
+            String receipt = reply.optString("message");
+            displayed = reply.optBoolean("ok") && "call_visible".equals(receipt);
+            if (ringing && reply.optBoolean("ok") && "call_delivered".equals(receipt)) {
+                // Companion 0.63 opens the same UI but only acknowledges receipt.
+                // Starting a second Telecom invitation here covers its buttons.
+                Log.i(TAG, "legacy_watch_call_received");
+                displayed = true;
+            }
+            Log.i(TAG, "watch_card ringing=" + ringing + " visible=" + displayed);
+        } catch (RelayClient.NotSubmittedException unavailable) {
+            // Only retry if the Bluetooth socket failed before submitting any payload.
+            // An uncertain response must never display a second invitation.
+            long now = SystemClock.elapsedRealtime();
+            if (mayRetry && unavailable.getCause() instanceof java.io.IOException
+                    && (!ringing || now - call.started < 900 && call.expires - now > 1000)) {
+                MAIN.postDelayed(() -> {
+                    if (ringing ? pending == call : pending == null)
+                        WATCH.execute(() -> deliver(call, ringing, false));
+                }, 220);
+                Log.i(TAG, "watch_card_retry_before_submit ringing=" + ringing);
+                return;
+            }
+            Log.w(TAG, "watch_card_not_submitted ringing=" + ringing);
+        } catch (Exception unavailable) {
+            Log.w(TAG, "watch_card_unavailable " + unavailable.getClass().getSimpleName());
+        }
+        if (!ringing) return;
+        final boolean ready = displayed;
+        MAIN.post(() -> {
+            if (pending != call || SystemClock.elapsedRealtime() >= call.expires) return;
+            call.watchReady = ready;
+            if (ready) signal(call, true);
+            else startIncomingCall(call.app, call.id, call.video);
+        });
+    }
+
+    // Capture this invitation before dispatch. WeChat can end it on the main thread
+    // while the relay is still writing the control result back on the existing socket.
+    static Runnable watchControlStarted(String id) {
+        Incoming call = pending;
+        if (call == null || !call.id.equals(id) || SystemClock.elapsedRealtime() >= call.expires) return null;
+        call.watchControlStarted = true;
+        return () -> call.replyWritten = true;
+    }
+
+    private static void withdraw(Incoming call) {
+        if (!call.watchRequested) return;
+        if (!call.watchControlStarted) {
+            WATCH.execute(() -> deliver(call, false));
+            return;
+        }
+        MAIN.postDelayed(() -> {
+            // The watch closes its own card on an affirmative control reply.
+            if (call.replyWritten) Log.i(TAG, "watch_withdraw_via_control_reply");
+            else WATCH.execute(() -> deliver(call, false));
+        }, 600);
+    }
+
     /** Queues a control for the current invitation from the authenticated companion provider. */
-    public static boolean dispatchControl(Context context, boolean accept) {
+    public static boolean dispatchControl(Context context, boolean accept, String id) {
         Incoming call = pending;
         if (call == null || SystemClock.elapsedRealtime() >= call.expires) return false;
+        if (id != null && !id.equals(call.id)) return false;
         if (call.directId == null && (accept ? call.answer : call.decline) == null) return false;
-        return MAIN.post(() -> sendControl(context, call, accept));
+        if (Looper.myLooper() == Looper.getMainLooper()) return false;
+        java.util.concurrent.CountDownLatch completed=new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean accepted=new java.util.concurrent.atomic.AtomicBoolean();
+        MAIN.post(() -> sendControl(context, call, accept, ok -> {accepted.set(ok);completed.countDown();}));
+        try { return completed.await(2500,java.util.concurrent.TimeUnit.MILLISECONDS)&&accepted.get(); }
+        catch(InterruptedException interrupted){Thread.currentThread().interrupt();return false;}
     }
 
     static void endCurrentCall(String id, boolean direct) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            MAIN.post(() -> endCurrentCall(id, direct));
+            return;
+        }
+        if (direct) directHistory.closed(id, SystemClock.elapsedRealtime());
+        if (!direct && invitation != null && id.equals(invitation.id)) invitation = null;
         Incoming call = pending;
         if (call == null) return;
         boolean matches = direct ? id.equals(call.directId) : !call.direct && id.equals(call.id);
         if (!matches) return;
         pending = null;
+        withdraw(call);
         WeChatConnection current = connection;
         connection = null;
         if (current != null) current.close(DisconnectCause.REMOTE);
@@ -224,8 +381,7 @@ public final class CompanionCallService extends ConnectionService {
         }
         boolean video = extras.getBoolean("video");
         WeChatConnection result = new WeChatConnection(getApplicationContext(), call, video);
-        result.setAddress(HFP_INCOMING_ADDRESS, TelecomManager.PRESENTATION_ALLOWED);
-        result.setCallerDisplayName(video ? "微信视频来电" : "微信语音来电", TelecomManager.PRESENTATION_ALLOWED);
+        result.setCallerDisplayName(call.name, TelecomManager.PRESENTATION_ALLOWED);
         result.setRinging();
         connection = result;
         Log.i(TAG, "telecom_call_ringing");
@@ -272,34 +428,54 @@ public final class CompanionCallService extends ConnectionService {
     }
 
     private static void sendControl(Context context, Incoming call, boolean accept) {
+        sendControl(context,call,accept,ok -> Log.i(TAG,"native_control_confirmed="+ok+" accept="+accept));
+    }
+
+    private static void sendControl(Context context, Incoming call, boolean accept,
+                                    java.util.function.Consumer<Boolean> completed) {
         long now = SystemClock.elapsedRealtime();
-        if (pending != call || now >= call.expires || now - call.lastControl < 1_500) return;
+        if (pending != call || now >= call.expires || now - call.lastControl < 1_500) {
+            completed.accept(false);return;
+        }
+        if(call.directId!=null){
+            final boolean[] replied={false};
+            ResultReceiver reply=new ResultReceiver(MAIN){
+                @Override protected void onReceiveResult(int code,Bundle data){
+                    if(replied[0])return;replied[0]=true;
+                    Log.i(TAG,"wechat_control_result accepted="+(code==1)+" answer="+accept);
+                    completed.accept(code==1);
+                }
+            };
+            Intent control=new Intent(CompanionCallState.ACTION_CONTROL).setPackage("com.tencent.mm")
+                    .putExtra(CompanionCallState.CALL_ID,call.directId).putExtra("accept",accept)
+                    .putExtra("control_result",portableReceiver(reply));
+            try{context.sendBroadcast(control);call.lastControl=now;}
+            catch(RuntimeException failure){replied[0]=true;completed.accept(false);return;}
+            MAIN.postDelayed(()->{if(!replied[0]){replied[0]=true;completed.accept(false);
+                Log.w(TAG,"wechat_control_ack_timeout");}},2000);
+            return;
+        }
         PendingIntent action = accept ? call.answer : call.decline;
         if (action != null) {
             try {
                 action.send();
                 call.lastControl = now;
                 Log.i(TAG, accept ? "notification_answer_forwarded" : "notification_decline_forwarded");
+                completed.accept(true); // Native PendingIntent accepted delivery, not a call-state claim.
                 return;
             } catch (PendingIntent.CanceledException | RuntimeException ignored) {
                 // The in-process control can still handle this invitation if it has a live session.
             }
         }
-        if (call.directId == null) {
-            signal(call, false);
-            Log.i(TAG, "notification_control_unavailable");
-            return;
-        }
-        Intent intent = new Intent(CompanionCallState.ACTION_CONTROL).setPackage("com.tencent.mm")
-                .putExtra(CompanionCallState.CALL_ID, call.directId).putExtra("accept", accept);
-        try {
-            context.sendBroadcast(intent);
-            call.lastControl = now;
-            Log.i(TAG, accept ? "telecom_answer_forwarded" : "telecom_decline_forwarded");
-        } catch (RuntimeException error) {
-            signal(call, false);
-            Log.w(TAG, "telecom_control_failed " + error.getClass().getSimpleName());
-        }
+        signal(call, false);
+        Log.i(TAG, "notification_control_unavailable");
+        completed.accept(false);
+    }
+
+    private static ResultReceiver portableReceiver(ResultReceiver receiver){
+        android.os.Parcel parcel=android.os.Parcel.obtain();
+        try{receiver.writeToParcel(parcel,0);parcel.setDataPosition(0);return ResultReceiver.CREATOR.createFromParcel(parcel);}
+        finally{parcel.recycle();}
     }
 
     private static final class WeChatConnection extends Connection {

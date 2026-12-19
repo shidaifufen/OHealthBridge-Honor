@@ -26,10 +26,14 @@ final class WatchHaptics {
    }catch(Exception ignored){}
   }},new IntentFilter(BluetoothDevice.ACTION_ACL_DISCONNECTED));
  }
- static synchronized Bundle accept(Context c,String payload,String requestId)throws Exception{
+ static Bundle accept(Context c,String payload,String requestId)throws Exception{
   JSONObject event=new JSONObject(payload);String kind=event.optString("kind");
   if(!HapticPattern.isEvent(kind))throw new IllegalArgumentException("Unknown navigation event");
   if(!HapticPattern.fresh(event.optLong("at",0),System.currentTimeMillis()))throw new IllegalArgumentException("Expired event");
+  if ("call".equals(kind)) return WeChatCallActivity.receive(c, event);
+  return navigation(c, event, kind, requestId);
+ }
+ private static synchronized Bundle navigation(Context c, JSONObject event, String kind, String requestId){
   String strength=event.optString("strength","gentle");if(!strength.matches("gentle|strong"))throw new IllegalArgumentException("Unknown strength");
   boolean enabled=event.optBoolean("enabled",false),active=event.optBoolean("active",false);
   SharedPreferences p=c.getSharedPreferences("navigation_haptics",0);
@@ -39,12 +43,6 @@ final class WatchHaptics {
    edit.apply();
   }
   String fingerprint=kind+"|"+event.optString("key","");long now=SystemClock.elapsedRealtime();
-  if (kind.equals("call")) {
-   boolean ringing=event.optBoolean("ringing",false);
-   android.os.Handler h=new android.os.Handler(android.os.Looper.getMainLooper());
-   h.post(()->WeChatCallActivity.notifyCallState(c, ringing));
-   Bundle callResult=new Bundle();callResult.putBoolean("ok",true);callResult.putString("message","call_delivered");return callResult;
-  }
   received.entrySet().removeIf(e->now-e.getValue()>120000);
   boolean duplicate=received.containsKey(requestId)||(fingerprint.equals(lastEvent)&&now-lastAt<2500);
   received.put(requestId,now);if(received.size()>128){String oldest=null;long time=Long.MAX_VALUE;for(java.util.Map.Entry<String,Long> e:received.entrySet())if(e.getValue()<time){oldest=e.getKey();time=e.getValue();}received.remove(oldest);}

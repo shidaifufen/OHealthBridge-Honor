@@ -21,6 +21,7 @@ import java.lang.reflect.Method;
 import java.util.UUID;
 
 import dev.ohealth.bridge.Xp;
+import dev.ohealth.transfer.CallLabel;
 import io.github.libxposed.api.XposedInterface;
 
 /** Maps incoming invitations observed by Health's existing notification listener. */
@@ -105,9 +106,19 @@ public final class WeChatNotificationBridge {
                                                 Runnable stock) {
         if (!WeChatCallHook.PACKAGE.equals(posted.getPackageName())) return false;
         Notification note = posted.getNotification();
+        // Our extra phone controls also originate in WeChat. Relaying them as an
+        // ordinary message opens WeChatDialogActivity on top of the active card.
+        if (!removed && note != null && WeChatCallHook.isBridgeNotice(
+                posted.getId(), posted.getTag(), note.getChannelId())) {
+            Xp.log("OHealthBridge.WeChatCall", "local_controls_not_mirrored");
+            return true;
+        }
         if (!removed && currentId != null && SystemClock.elapsedRealtime() < currentExpires
                 && matchesForegroundCall(posted)) {
             foregroundKey = posted.getKey();
+            // #40 is the ongoing foreground-service update; #41 owns the invitation
+            // and the single fallback if the watch cannot show an actionable card.
+            if (deferred != null) return true;
             if (!posted.getKey().equals(currentKey)) return false;
         }
         if (removed && !followsForegroundCall && posted.getKey().equals(foregroundKey)) foregroundKey = null;
@@ -126,7 +137,8 @@ public final class WeChatNotificationBridge {
             }
             return false;
         }
-        if (posted.getKey().equals(invitationKey) && SystemClock.elapsedRealtime() < currentExpires) {
+        if (posted.getKey().equals(invitationKey) && SystemClock.elapsedRealtime() < currentExpires
+                && (!followsForegroundCall || posted.getPostTime() == invitationPostedAt)) {
             // Once released, let newer stock updates through. Never consume a second invitation silently.
             handoffVersion++;
             if (deferred == null) return false;
@@ -150,6 +162,8 @@ public final class WeChatNotificationBridge {
         DeferredNotification wait = new DeferredNotification(context, stock);
         try {
             send(context, WeChatCallHook.stateIntent(currentId, currentExpires, true, video)
+                    .putExtra(CallLabel.EXTRA, WeChatInvitation.caller(context, note))
+                    .putExtra("check_invitation", posted.getId() == WeChatInvitation.ID)
                     .putExtra(ANSWER_INTENT, answer).putExtra(DECLINE_INTENT, decline)
                     .putExtra(TELECOM_RESULT, portableReceiver(wait.receiver)));
         } catch (RuntimeException failure) {

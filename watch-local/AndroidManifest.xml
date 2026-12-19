@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.ohealth.watchlocal" android:versionCode="62" android:versionName="0.62">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.ohealth.watchlocal" android:versionCode="68" android:versionName="0.68-dev">
 <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28"/>
 <uses-permission android:name="android.permission.BLUETOOTH"/><uses-permission android:name="android.permission.BLUETOOTH_ADMIN"/>
 <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/><uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
@@ -24,11 +24,12 @@
 <provider android:name=".WatchRelayProvider" android:authorities="dev.ohealth.watchlocal.relay" android:exported="true" android:permission="dev.ohealth.bridge.permission.WATCH_VOICE"/>
 <receiver android:name=".BootReceiver" android:exported="false"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/><action android:name="android.bluetooth.device.action.ACL_CONNECTED"/><action android:name="android.bluetooth.adapter.action.STATE_CHANGED"/></intent-filter></receiver>
 <activity android:name=".ResultActivity" android:exported="false" android:launchMode="singleTop"/>
-<activity android:name=".WeChatCallActivity" android:exported="false" android:launchMode="singleTask" android:excludeFromRecents="true" android:taskAffinity="" android:theme="@android:style/Theme.Material.NoActionBar"/>
+<activity android:name=".WeChatCallActivity" android:exported="false" android:launchMode="singleTask" android:excludeFromRecents="true" android:taskAffinity="" android:showWhenLocked="true" android:turnScreenOn="true" android:theme="@android:style/Theme.Material.NoActionBar"/>
 <activity android:name=".PairingActivity" android:exported="false"/>
 <activity android:name=".ReceiveApkActivity" android:exported="false"/>
 <provider android:name=".ReceivedApkProvider" android:authorities="dev.ohealth.watchlocal.received.apk" android:exported="false" android:grantUriPermissions="true"/>
 <activity android:name=".WristGestureActivity" android:exported="false"/>
+<activity android:name=".WristWakeActivity" android:label="双指唤醒 Android" android:theme="@android:style/Theme.NoDisplay" android:permission="android.permission.START_TASKS_FROM_RECENTS" android:taskAffinity="" android:excludeFromRecents="true" android:noHistory="true" android:exported="true"/>
 <activity android:name=".WristBindingPickerActivity" android:exported="false"/>
 <activity android:name=".WristGestureDetailActivity" android:exported="false"/>
 <activity android:name=".WristGestureTuningActivity" android:exported="false"/>

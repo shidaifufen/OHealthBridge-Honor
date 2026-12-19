@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.ohealth.watchlocal.routingcheck">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28" />
+    <application android:label="手势路由验证" />
+    <instrumentation android:name="dev.ohealth.watchlocal.routingcheck.WatchRoutingCheck" android:targetPackage="dev.ohealth.watchlocal" />
+</manifest>

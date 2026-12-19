@@ -1,6 +1,7 @@
 package dev.ohealth.bridge.wechat;
 
 import android.app.Activity;
+import android.app.Application;
 import android.app.BroadcastOptions;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -13,9 +14,11 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.os.ResultReceiver;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
@@ -25,6 +28,8 @@ import java.lang.reflect.Method;
 import java.util.UUID;
 
 import dev.ohealth.bridge.Xp;
+import dev.ohealth.transfer.CallDelivery;
+import dev.ohealth.transfer.CallLabel;
 import io.github.libxposed.api.XposedModule;
 
 /** Mirrors an incoming WeChat invitation using ordinary notification actions. */
@@ -37,8 +42,12 @@ public final class WeChatCallHook {
     private static final int VERSION = 3220; // WeChat 8.0.80, verified against its incoming-call controller.
     private static final int VERSION_MIN = 3100; // Oldest build whose obfuscated names are known compatible.
     private static final int NOTICE = 0x4f484357;
-    static final long VALID_FOR_MS = 45_000;
+    static boolean isBridgeNotice(int id, String tag, String channel) {
+        return id == NOTICE && TAG.equals(tag) && CHANNEL.equals(channel);
+    }
+    static final long VALID_FOR_MS = CallDelivery.VALID_MS;
     private static boolean installed;
+    private static boolean scheduled;
     private static WeChatCallHook instance;
 
     /** Answer (true) or decline (false) the current incoming call. Returns false if no call is active. */
@@ -63,6 +72,7 @@ public final class WeChatCallHook {
     }
 
     /** Sent from bridge process → WeChat process to execute answer/decline. */
+    static final String ACTION_CHECK = "dev.ohealth.bridge.WECHAT_CHECK_INVITATION";
     static final String ACTION_CONTROL = "dev.ohealth.bridge.WECHAT_CALL_CONTROL";
     /** Sent from WeChat process → bridge process to signal ringing state. */
     static final String ACTION_STATE  = "dev.ohealth.bridge.WECHAT_CALL_STATE";
@@ -73,18 +83,50 @@ public final class WeChatCallHook {
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean controlRegistered;
 
-    /**
-     * Sends call state to the bridge process via an explicit broadcast.
-     * Explicit broadcasts are exempt from Android 11 package-visibility restrictions.
-     */
-    private static void pushCallState(Incoming call, boolean ringing) {
-        if (Build.VERSION.SDK_INT < 34) return;
+    /** Try the running phone relay first. The manifest route can also start a cold relay. */
+    private boolean pushCallState(Incoming call, boolean ringing) {
+        if (Build.VERSION.SDK_INT < 34) return false;
+        if (call.retry != null) main.removeCallbacks(call.retry);
+        call.delivered = false;
+        ResultReceiver receipt = new ResultReceiver(main) {
+            @Override protected void onReceiveResult(int result, Bundle ignored) {
+                if (result != 1 || ringing != (current == call) || call.delivered) return;
+                call.delivered = true;
+                main.removeCallbacks(call.retry);
+                Xp.log(TAG, "call_state_accepted ringing=" + ringing);
+            }
+        };
+        call.receipt = CallDelivery.portable(receipt);
+        call.retry = () -> {
+            if (call.delivered || ringing && (call != current || SystemClock.elapsedRealtime() >= call.expires)) return;
+            Xp.log(TAG, "call_state_backup ringing=" + ringing);
+            sendState(call, ringing, false);
+        };
+        if (ringing && call.simulateMissingInbox) {
+            Xp.log(TAG, "selftest_skipped_foreground_delivery");
+        } else if (!sendState(call, ringing, true)) {
+            return sendState(call, ringing, false);
+        }
+        main.postDelayed(call.retry, CallDelivery.RETRY_MS);
+        return true;
+    }
+
+    private static boolean sendState(Incoming call, boolean ringing, boolean foreground) {
         try {
             BroadcastOptions options = BroadcastOptions.makeBasic().setShareIdentityEnabled(true);
-            call.context.sendBroadcast(stateIntent(call.token.getSchemeSpecificPart(), call.expires,
-                    ringing, call.video), null, options.toBundle());
+            Intent state = stateIntent(call.token.getSchemeSpecificPart(), call.expires, ringing, call.video);
+            state.putExtra(CallDelivery.RECEIPT, call.receipt);
+            if (ringing) state.putExtra(CallLabel.EXTRA, call.label);
+            if (foreground) {
+                state.setComponent(null).setAction(CallDelivery.ACTION).setPackage("dev.ohealth.watchlocal")
+                        .addFlags(Intent.FLAG_RECEIVER_FOREGROUND | Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+            }
+            call.context.sendBroadcast(state, CONTROL_PERMISSION, options.toBundle());
+            Xp.log(TAG, "call_state_sent foreground=" + foreground + " ringing=" + ringing);
+            return true;
         } catch (Exception failure) {
             Xp.log(TAG, "watch_call_state_broadcast_failed " + failure.getClass().getSimpleName());
+            return false;
         }
     }
 
@@ -100,12 +142,33 @@ public final class WeChatCallHook {
         if (controlRegistered || context == null) return;
         BroadcastReceiver controlReceiver = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent i) {
+                if (ACTION_CHECK.equals(i.getAction())) {
+                    long age = SystemClock.elapsedRealtime() - i.getLongExtra("at", 0);
+                    if (age < 0 || age >= 3000) return;
+                    if (mp != null) mp.checkInvitation();
+                    // Health reached the bridge. Return the missing state over its
+                    // one-shot Binder callback even if both outgoing broadcasts were skipped.
+                    if (Build.VERSION.SDK_INT >= 34 && "dev.ohealth.bridge".equals(getSentFromPackage())) {
+                        try {
+                            ResultReceiver snapshot = i.getParcelableExtra(CallDelivery.SNAPSHOT, ResultReceiver.class);
+                            if (snapshot != null) main.post(() -> replyIfMissing(snapshot));
+                        } catch (RuntimeException error) {
+                            Xp.log(TAG, "call_check_invalid");
+                        }
+                    }
+                    return;
+                }
                 if (ACTION_CONTROL.equals(i.getAction()) && i.hasExtra("accept")) {
-                    dispatchCurrent(i.getStringExtra(CALL_ID), i.getBooleanExtra("accept", false));
+                    try{
+                        ResultReceiver reply = i.getParcelableExtra("control_result");
+                        boolean accepted = dispatchCurrent(i.getStringExtra(CALL_ID), i.getBooleanExtra("accept", false));
+                        if (reply != null) reply.send(accepted ? 1 : -1, Bundle.EMPTY);
+                    }catch(RuntimeException error){Xp.log(TAG,"malformed_control_rejected "+error.getClass().getSimpleName());}
                 }
             }
         };
         IntentFilter f = new IntentFilter(ACTION_CONTROL);
+        f.addAction(ACTION_CHECK);
         if (Build.VERSION.SDK_INT >= 33) {
             context.registerReceiver(controlReceiver, f, CONTROL_PERMISSION, main, Context.RECEIVER_EXPORTED);
         } else {
@@ -115,12 +178,36 @@ public final class WeChatCallHook {
         Xp.log(TAG, "control_receiver_registered");
     }
 
+    private void replyIfMissing(ResultReceiver snapshot) {
+        Incoming call = current;
+        if (call == null || call.delivered || call.receipt == null) return;
+        try {
+            if (!stillRinging(call)) return;
+            Intent state = stateIntent(call.token.getSchemeSpecificPart(), call.expires, true, call.video)
+                    .putExtra(CallLabel.EXTRA, call.label).putExtra(CallDelivery.RECEIPT, call.receipt);
+            snapshot.send(1, state.getExtras());
+            Xp.log(TAG, "call_snapshot_sent");
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            Xp.log(TAG, "call_snapshot_unavailable");
+        }
+    }
+
     private final Field roomField, acceptingField, videoField, contextField;
     private final Method answer, decline;
     private Incoming current;
+    private VoipMpIncoming mp;
+    private Context application;
 
-    private interface Ringing { boolean check() throws ReflectiveOperationException; }
-    private interface Control { boolean perform(boolean accept) throws ReflectiveOperationException; }
+    void offerMp(Object core, String label, Ringing ringing, Control control) {
+        offer(application, core, core, false, ringing, control, label);
+    }
+
+    void closeMp(Object core) {
+        clearIfCurrent(core, core);
+    }
+
+    interface Ringing { boolean check() throws ReflectiveOperationException; }
+    interface Control { boolean perform(boolean accept) throws ReflectiveOperationException; }
 
     private WeChatCallHook(Field roomField, Field acceptingField, Field videoField, Field contextField,
                            Method answer, Method decline) {
@@ -133,6 +220,28 @@ public final class WeChatCallHook {
     }
 
     public static synchronized void install(XposedModule module, ClassLoader loader) {
+        if(scheduled)return;
+        scheduled=true;
+        // WeChat installs its Tinker patch during attachBaseContext. Resolving VoIP
+        // classes in onPackageReady pins the unpatched classes before that happens.
+        Xp.hookMethod(Application.class,"attach",new Class<?>[]{Context.class},new Xp.MethodHook(){
+            @Override protected Object after(io.github.libxposed.api.XposedInterface.Chain chain,Object result){
+                Application app=(Application)chain.getThisObject();
+                if(PACKAGE.equals(app.getPackageName()))new Handler(Looper.getMainLooper()).post(()->installResolved(module,app.getClassLoader(),app));
+                return result;
+            }
+        });
+        Xp.hookMethod(Activity.class,"onPostResume",new Class<?>[0],new Xp.MethodHook(){
+            @Override protected Object after(io.github.libxposed.api.XposedInterface.Chain chain,Object result){
+                Activity activity=(Activity)chain.getThisObject();
+                if(!installed&&PACKAGE.equals(activity.getPackageName()))installResolved(module,activity.getClassLoader(),activity.getApplication());
+                return result;
+            }
+        });
+        Xp.log(TAG,"waiting_for_patched_application");
+    }
+
+    private static synchronized void installResolved(XposedModule module,ClassLoader loader,Context application){
         if (installed) return;
         try {
             Class<?> base = Class.forName(PACKAGE + ".plugin.voip.model.n", false, loader);
@@ -174,7 +283,22 @@ public final class WeChatCallHook {
                 hook.main.post(() -> hook.clearIfCurrent(screen, screen));
                 return result;
             });
-            hook.installDirectIncoming(module, loader);
+            hook.application = application;
+            try {
+                if (versionCode(application) == VERSION) {
+                    VoipMpIncoming resolved = new VoipMpIncoming(application, loader, hook);
+                    resolved.install(module, loader);
+                    hook.mp = resolved;
+                }
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError
+                    | android.content.pm.PackageManager.NameNotFoundException unavailable) {
+                Xp.log(TAG, "voipmp_unavailable " + unavailable.getClass().getSimpleName() + " " + unavailable.getMessage());
+            }
+            try {
+                hook.installDirectIncoming(module, loader);
+            } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                Xp.log(TAG, "legacy_voip_unavailable " + unavailable.getClass().getSimpleName());
+            }
             try {
                 hook.installNativeVoipNotification(module, loader, controller);
             } catch (ReflectiveOperationException | RuntimeException unavailable) {
@@ -186,15 +310,49 @@ public final class WeChatCallHook {
                 Xp.log(TAG, "incoming_banner_unavailable " + unavailable.getClass().getSimpleName());
             }
             // Register control receiver in WeChat process so bridge can answer/decline.
-            Context hookCtx = null;
-            try { hookCtx = (Context) hook.contextField.get(null); } catch (Exception ignored) {}
-            if (hookCtx != null) hook.ensureControlReceiver(hookCtx.getApplicationContext());
+            hook.ensureControlReceiver(application);
             instance = hook;
             installed = true;
+            dev.ohealth.bridge.scan.WeChatScanHook.install(module,loader);
+            if(dev.ohealth.bridge.HookEntry.MODULE_VERSION.endsWith("-dev"))hook.installSelfTest(application,loader);
             Xp.log(TAG, "incoming_call_hook_ready");
         } catch (Throwable unavailable) {
             Xp.log(TAG, "incoming_call_hook_unavailable", unavailable);
         }
+    }
+
+    /** Development-only signed instrumentation entry. Never calls a native VoIP method. */
+    private void installSelfTest(Context app,ClassLoader loader) {
+        app.registerReceiver(new BroadcastReceiver(){
+            @Override public void onReceive(Context c,Intent request){
+                final ResultReceiver reply;
+                try{reply=request.getParcelableExtra("reply");}
+                catch(RuntimeException error){Xp.log(TAG,"malformed_selftest_rejected");return;}
+                if(reply==null)return;
+                try{
+                    if(!"dev.ohealth.bridge".equals(getSentFromPackage())
+                            ||getSentFromUid()!=c.getPackageManager().getPackageUid("dev.ohealth.bridge",0))return;
+                    long age=SystemClock.elapsedRealtime()-request.getLongExtra("at",0);
+                    Object hub=Class.forName("sy4.v",false,loader).getDeclaredMethod("Gj").invoke(null);
+                    boolean nativeCalling=field(hub.getClass(),"e",boolean.class).getBoolean(hub);
+                    android.media.AudioManager audio=c.getSystemService(android.media.AudioManager.class);
+                    if(age<0||age>3000||current!=null||nativeCalling||(mp != null && mp.busy())||audio.getMode()!=android.media.AudioManager.MODE_NORMAL){
+                        reply.send(-1,Bundle.EMPTY);return;
+                    }
+                    final boolean[] ringing={true};Object marker=new Object();
+                    offer(c,marker,marker,false,()->ringing[0],accept->{
+                        ringing[0]=false;Bundle result=new Bundle();result.putBoolean("answer",accept);
+                        reply.send(accept?2:3,result);return true;
+                    }, request.getBooleanExtra("named", false) ? "模拟来电" : CallLabel.DEFAULT,
+                            request.getBooleanExtra("simulate_missing_inbox", false));
+                    Incoming synthetic=current;
+                    if(synthetic==null||synthetic.manager!=marker){reply.send(-1,Bundle.EMPTY);return;}
+                    Bundle ready=new Bundle();ready.putString(CALL_ID,synthetic.token.getSchemeSpecificPart());reply.send(1,ready);
+                    main.postDelayed(()->{ringing[0]=false;clearIfCurrent(marker,marker);},18000);
+                    Xp.log(TAG,"simulated_incoming_started_no_network");
+                }catch(Exception error){reply.send(-1,Bundle.EMPTY);Xp.log(TAG,"selftest_failed "+error.getClass().getSimpleName());}
+            }
+        },new IntentFilter("dev.ohealth.bridge.WECHAT_CONTROL_SELFTEST"),CONTROL_PERMISSION,main,Context.RECEIVER_EXPORTED);
     }
 
     private void installDirectIncoming(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
@@ -217,11 +375,9 @@ public final class WeChatCallHook {
             Object result = chain.proceed();
             if (!outgoing) {
                 Object manager = chain.getThisObject();
-                Object state = Xp.getObjectField(manager, "e");
-                if (state != null) main.post(() -> offer(context, manager, state, video,
-                        () -> stateField.get(manager) == state && ringingState((Integer) stateCode.invoke(manager)),
-                        accept -> Boolean.TRUE.equals(accept ? (video ? videoAnswer : voiceAnswer).invoke(manager)
-                                : reject.invoke(manager, video))));
+                // f0 can return before the asynchronous state machine reaches INVITING.
+                for(long delay:new long[]{0,180,650}) main.postDelayed(() -> inspectLiveIncoming(
+                        context, manager, stateField, stateCode, video, voiceAnswer, videoAnswer, reject),delay);
             }
             return result;
         });
@@ -230,12 +386,34 @@ public final class WeChatCallHook {
             Object manager = chain.getThisObject();
             main.post(() -> {
                 Incoming call = current;
-                if (call == null || call.manager != manager) return;
-                try { if (!stillRinging(call)) clear(); }
+                try {
+                    if (call != null && call.manager == manager && !stillRinging(call)) clear();
+                    if (!field(controller,"r",boolean.class).getBoolean(manager)) {
+                        Context context=(Context)contextField.get(null);
+                        boolean video=field(controller,"s",boolean.class).getBoolean(manager);
+                        inspectLiveIncoming(context,manager,stateField,stateCode,video,voiceAnswer,videoAnswer,reject);
+                    }
+                }
                 catch (ReflectiveOperationException | RuntimeException failure) { clear(); }
             });
             return result;
         });
+    }
+
+    private void inspectLiveIncoming(Context context,Object manager,Field stateField,Method stateCode,
+                                     boolean video,Method voiceAnswer,Method videoAnswer,Method reject) {
+        try {
+            Object state=stateField.get(manager);
+            int code=(Integer)stateCode.invoke(manager);
+            if(state==null||!ringingState(code))return;
+            offer(context,manager,state,video,
+                    ()->stateField.get(manager)==state&&ringingState((Integer)stateCode.invoke(manager)),
+                    accept->Boolean.TRUE.equals(accept?(video?videoAnswer:voiceAnswer).invoke(manager)
+                            :reject.invoke(manager,video)));
+            Xp.log(TAG,"live_incoming_controls_ready state="+code);
+        } catch(ReflectiveOperationException|RuntimeException failure) {
+            Xp.log(TAG,"live_incoming_probe_failed "+failure.getClass().getSimpleName());
+        }
     }
 
     private static boolean ringingState(int state) { return state == 256 || state == 257; }
@@ -247,14 +425,16 @@ public final class WeChatCallHook {
         Field rootField = field(base, "e", View.class);
         Field bannerType = field(base, "t", int.class);
         Field roomKey = field(base, "g", long.class);
-        Method show = method(banner, "t", void.class, Context.class, Intent.class, long.class,
+        for(String implementation:new String[]{"vy4.y","vy4.g1"}) {
+        Class<?> concrete=Class.forName(implementation,false,loader);
+        Method show = method(concrete, "t", void.class, Context.class, Intent.class, long.class,
                 int.class, boolean.class, String.class, boolean.class, int.class);
         module.hook(show).intercept(chain -> {
             Object result = chain.proceed();
             Context context = (Context) chain.getArg(0);
             Object card = chain.getThisObject();
             long key = (Long) chain.getArg(2);
-            boolean video = Boolean.TRUE.equals(chain.getArg(6));
+            boolean video = Boolean.TRUE.equals(chain.getArg(4));
             main.postDelayed(() -> {
                 try {
                     if (versionCode(context) != VERSION || key == 0 || roomKey.getLong(card) != key) return;
@@ -289,6 +469,7 @@ public final class WeChatCallHook {
             }, 100L);
             return result;
         });
+        }
         Xp.log(TAG, "incoming_banner_ready");
     }
 
@@ -307,6 +488,31 @@ public final class WeChatCallHook {
         Method voiceAnswer = method(managerType, "g0", boolean.class);
         Method videoAnswer = method(managerType, "f", boolean.class);
         Method reject = method(managerType, "z0", boolean.class, boolean.class);
+        // The current engine routes incoming invitations through h2.L, and may not
+        // publish VoipForegroundService.a until the full-screen page is opened.
+        Method routeIncoming=method(hubClass,"L",void.class,Context.class,String.class,long.class,
+                boolean.class,boolean.class,boolean.class);
+        module.hook(routeIncoming).intercept(chain->{
+            Object result=chain.proceed();
+            if(Boolean.TRUE.equals(chain.getArg(3)))return result;
+            Context context=(Context)chain.getArg(0);Object hub=chain.getThisObject();
+            boolean video=Boolean.TRUE.equals(chain.getArg(4));
+            for(long delay:new long[]{0,180,650,1400})main.postDelayed(()->{
+                try{
+                    Object manager=liveManager.get(hub);
+                    if(managerType.isInstance(manager)){
+                        int code=(Integer)stateCode.invoke(manager);
+                        Xp.log(TAG,"routed_incoming_probe state="+code+" outgoing="+outgoing.getBoolean(manager));
+                        if(!outgoing.getBoolean(manager))inspectLiveIncoming(context,manager,state,stateCode,video,voiceAnswer,videoAnswer,reject);
+                    }else{
+                        Object incoming=inviteManager.get(hub);
+                        if(incoming!=null)offer(incoming,roomField.get(incoming));
+                        Xp.log(TAG,"routed_incoming_probe manager="+(manager==null?"none":manager.getClass().getName()));
+                    }
+                }catch(ReflectiveOperationException|RuntimeException failure){Xp.log(TAG,"routed_incoming_probe_failed "+failure.getClass().getSimpleName());}
+            },delay);
+            return result;
+        });
         Class<?> service = Class.forName(PACKAGE + ".plugin.voip.widget.VoipForegroundService", false, loader);
         Method publishNative = method(service, "a", void.class, Context.class, Intent.class,
                 String.class, String.class, boolean.class);
@@ -378,6 +584,15 @@ public final class WeChatCallHook {
     }
 
     private void offer(Context context, Object manager, Object room, boolean video, Ringing ringing, Control control) {
+        offer(context, manager, room, video, ringing, control, CallLabel.DEFAULT);
+    }
+
+    private void offer(Context context, Object manager, Object room, boolean video, Ringing ringing, Control control, String label) {
+        offer(context, manager, room, video, ringing, control, label, false);
+    }
+
+    private void offer(Context context, Object manager, Object room, boolean video, Ringing ringing,
+                       Control control, String label, boolean simulateMissingInbox) {
         if (context == null || !PACKAGE.equals(context.getPackageName())) return;
         if (current != null && current.room == room) return;
         try {
@@ -391,11 +606,15 @@ public final class WeChatCallHook {
             if (current != null && stillRinging(current)) return;
             Context app = context.getApplicationContext();
             Incoming next = new Incoming(app == null ? context : app, manager, room, video, ringing, control);
+            next.simulateMissingInbox = simulateMissingInbox;
+            next.label = CallLabel.display(label);
             clear();
             current = next;
-            main.postDelayed(() -> clearIfCurrent(manager, room), VALID_FOR_MS);
+            main.postDelayed(() -> { if (current == next) clear(); }, VALID_FOR_MS);
             ensureControlReceiver(next.context);
-            pushCallState(next, true);
+            // The watch mirrors even local-only WeChat notifications. With direct
+            // control available, the original WeChat invitation is the fallback.
+            if (pushCallState(next, true)) return;
             if (next.notifications != null && next.notifications.areNotificationsEnabled()) {
                 next.register();
                 publish(next, fullScreenIntent(next.context, manager instanceof Activity ? (Activity) manager : null));
@@ -473,7 +692,7 @@ public final class WeChatCallHook {
 
     private void resumed(Activity screen) {
         Incoming call = current;
-        if (call == null || screen.isFinishing() || screen.isDestroyed() || call.shownInActivity) return;
+        if (call == null || !call.registered || screen.isFinishing() || screen.isDestroyed() || call.shownInActivity) return;
         try {
             if (!stillRinging(call)) {
                 clear();
@@ -506,13 +725,12 @@ public final class WeChatCallHook {
                 .setContentText("可在手表接听或拒接")
                 .setContentIntent(open)
                 .setCategory(Notification.CATEGORY_CALL)
+                .setLocalOnly(true)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setTimeoutAfter(Math.max(1, call.expires - SystemClock.elapsedRealtime()))
                 .addAction(action("接听微信来电", call.answerIntent))
                 .addAction(action("拒接微信来电", call.declineIntent));
-        if (Build.VERSION.SDK_INT < 34 || call.notifications.canUseFullScreenIntent())
-            builder.setFullScreenIntent(open, true);
         call.notifications.notify(TAG, NOTICE, builder.build());
     }
 
@@ -546,7 +764,7 @@ public final class WeChatCallHook {
         if (call.registered) call.context.unregisterReceiver(call.receiver);
         call.answerIntent.cancel();
         call.declineIntent.cancel();
-        if (call.notifications != null) call.notifications.cancel(TAG, NOTICE);
+        if (call.registered && call.notifications != null) call.notifications.cancel(TAG, NOTICE);
         pushCallState(call, false);
     }
 
@@ -555,12 +773,16 @@ public final class WeChatCallHook {
         final NotificationManager notifications;
         final Object manager, room;
         final boolean video;
+        String label = CallLabel.DEFAULT;
         final Ringing ringing;
         final Control control;
         final long expires = SystemClock.elapsedRealtime() + VALID_FOR_MS;
         final Uri token = Uri.fromParts("ohealth-wechat-call", UUID.randomUUID().toString(), null);
         final PendingIntent answerIntent, declineIntent;
         boolean registered, shownInActivity;
+        boolean delivered, simulateMissingInbox;
+        ResultReceiver receipt;
+        Runnable retry;
         final BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) { act(Incoming.this, intent); }
         };

@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.ohealth.bridge.rendercheck">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28" />
+    <application android:label="OHealthBridge 本机验证" />
+    <instrumentation android:name="dev.ohealth.bridge.rendercheck.RenderCheck" android:targetPackage="dev.ohealth.bridge" />
+</manifest>

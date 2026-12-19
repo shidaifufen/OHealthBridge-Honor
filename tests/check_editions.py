@@ -76,8 +76,10 @@ def test_watch():
         assert "android.permission.REQUEST_INSTALL_PACKAGES" not in permissions
         assert app.find("activity[@%s='.ReceiveApkActivity']" % attr("name")) is None
         assert (".WristGestureService" in services) == gestures
+        assert (app.find("activity[@%s='.WristWakeActivity']" % attr("name")) is not None) == gestures
         assert (".LocalVoiceService" in services) == voice
         assert (".CompanionCallService" in services) == voice
+        assert (app.find("activity[@%s='.WeChatCallActivity']" % attr("name")) is not None) == (voice and nav)
         assert ("android.permission.MANAGE_OWN_CALLS" in permissions) == voice
         assert ("android.permission.FOREGROUND_SERVICE_PHONE_CALL" in permissions) == voice
         assert (".RelayService" in services) == (voice or nav)

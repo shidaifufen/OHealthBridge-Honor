@@ -26,6 +26,8 @@ public final class WristGestureActivity extends WatchPage {
         LinearLayout controls = card(root);
         toggle(controls, "手势控制", WristGestureService.ENABLED, false);
         serviceStatus = body(controls, "");
+        toggle(controls, "微信来电快捷手势", WristGestureService.CALL_GESTURES, true);
+        body(controls, "微信来电接管页中，双指轻触接听，横晃一个来回拒接。关闭后按单项绑定处理。");
         toggle(controls, "免触屏模式", WristGestureService.HANDS_FREE, false);
         body(controls, "免触屏使用固定动作。自定义页面绑定请关闭此模式后使用。蓝框内双指优先确认，部分固件仍会同时切歌。");
         toggle(controls, "手势响应提示", WristGestureService.SHOW_INDICATOR, true);
@@ -35,15 +37,21 @@ public final class WristGestureActivity extends WatchPage {
         body(controls, "系统没有识别到运动项目时，仍可手动使用骑行参数。");
         toggle(controls, "反转上下翻腕动作", WristGestureService.REVERSE_FLIPS, false);
         body(controls, "交换上翻腕与下翻腕的绑定。校准仍按实际手腕方向录入。");
-        toggle(controls, "双指轻点翻页改为下滑", WristGestureService.PINCH_SWIPE_DOWN, false);
-        body(controls, "没有焦点且系统未占用双指动作时，默认向上滑翻页；通知中心也保留上滑翻页。焦点模式下双指轻触只确认当前选项。");
+        toggle(controls, "应用内双指轻触看上一页", WristGestureService.PINCH_SWIPE_DOWN, false);
+        body(controls, "默认向上滑，查看下一页。此开关只反转普通应用的翻页方向。卡片和通知向上翻页，有蓝框时轻触确认。");
         body(controls, "音乐页进入焦点后，临时屏蔽系统双指切歌，退出焦点或服务恢复时还原原设置。");
-        toggle(controls, "原生双指轻触唤醒", WristGestureService.PINCH_WAKE, true);
-        body(controls, "手势难识别时，息屏状态下可用原生双指轻触强制唤醒并回到表盘。备用监听独立于免触屏模式，不改变亮屏后的双指绑定，仍遵守仅佩戴时响应设置。");
-        body(controls, "把双指轻点的「下一页／项」改为向下滑。仍可确认焦点或进入表盘智能任务。");
+        toggle(controls, "抬腕恢复手势", WristGestureService.RAISE_WAKE, true);
+        body(controls, "跟随系统抬腕亮屏，在低功耗表盘上恢复手势识别。睡眠模式和勿扰期间暂停。");
+        if (WristWakeActivity.selected(this)) {
+            body(controls, "双指轻触唤醒 Android 已绑定。低功耗表盘轻触一次后即可翻腕。亮屏后再轻触打开流体云，卡片页轻触看下一页。");
+            body(controls, "可在系统手势设置的表盘快捷启动中更换此绑定。");
+        } else {
+            toggle(controls, "原生双指轻触唤醒", WristGestureService.PINCH_WAKE, true);
+            body(controls, "收到系统双指事件时唤醒手表。部分低功耗表盘仅响应原生快捷启动。");
+        }
         toggle(controls, "仅佩戴时响应", WristGestureService.WORN_ONLY, true);
         body(controls, "关闭后，手表不在手腕上也会响应手势，适合放在桌上或固定支架使用。");
-        body(controls, "表盘默认上翻腕进通知中心、下翻腕进控制中心。下甩腕切换左右翻页，在侧卡片再下甩会回表盘并恢复上下滑。其他页面下甩开启或退出焦点。横晃一次返回，连续两次打开应用列表。");
+        body(controls, "表盘上翻腕进通知中心，下翻腕进控制中心。在表盘或卡片页下甩腕可原地切换左右翻页与上下滑。其他页面下甩开启或退出焦点。横晃一次返回，连续两次打开应用列表。");
 
         LinearLayout gestures = card(root);
         for (Gesture gesture : Gesture.values()) {

@@ -17,6 +17,10 @@ import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.hardware.display.DisplayManager;
 import android.view.Display;
 import android.view.Gravity;
@@ -36,13 +40,30 @@ import java.util.EnumSet;
 /** Routes wrist gestures to the selected action in the current accessible window. */
 public final class WristGestureService extends AccessibilityService {
     static final String HANDS_FREE = "hands_free";
+    static final String CALL_GESTURES = "wechat_call_shortcuts";
     static final String SHOW_INDICATOR = "show_gesture_indicator";
     static final String ENABLED = "enabled", SENSITIVITY = "sensitivity";
     static final String WORN_ONLY = "worn_only";
     static final String CYCLING = "cycling_motion";
     static final String AUTO_WORKOUT = "auto_workout_motion";
-    static final String REVERSE_FLIPS = "reverse_flips", PINCH_SWIPE_DOWN = "pinch_swipe_down";
+    // Earlier builds mapped NEXT to a pull-down globally. Start the corrected direction
+    // with a fresh opt-in, keeping explicit per-app commands separate.
+    static final String REVERSE_FLIPS = "reverse_flips", PINCH_SWIPE_DOWN = "pinch_previous_page";
     private static WristGestureService connected;
+    // Registered only for the lifetime of a local incoming-call window.
+    static Runnable onWeChatDialog;
+    interface CallControls { boolean press(boolean answer); }
+    private static CallControls callControls;
+
+    static void setCallFocus(CallControls controls, boolean focused) {
+        if (!focused && callControls != controls) return;
+        callControls = focused ? controls : null;
+        if (connected != null) {
+            connected.cancelShake();
+            connected.ui.removeCallbacks(connected.syncActiveWindow);
+            connected.ui.post(connected.syncActiveWindow);
+        }
+    }
     private static boolean practice;
     private static Runnable pinchPractice;
 
@@ -60,6 +81,7 @@ public final class WristGestureService extends AccessibilityService {
     private WristWorkoutProfile workout = WristWorkoutProfile.NORMAL;
     private SharedPreferences prefs;
     private boolean running;
+    private boolean singleShake;
     private boolean facePaging;
     private boolean faceNodeVisible;
     private static final String HEALTH_CARDS = "com.heytap.wearable.healthcenter";
@@ -74,6 +96,18 @@ public final class WristGestureService extends AccessibilityService {
     private WristGestureIndicator indicator;
     private final WristWearMonitor wearMonitor = new WristWearMonitor();
     private long lastNativeWakeAt;
+    private long ignoreWakePinchUntil;
+    private long displayOnAt;
+    private boolean wornConfirmed;
+    private boolean raiseListening;
+    private static final int WRIST_TILT_GESTURE = 26;
+    static final String RAISE_WAKE = "raise_wake";
+    private final SensorEventListener tiltListener = new SensorEventListener() {
+        @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+        @Override public void onSensorChanged(SensorEvent event) {
+            onRaise("wrist_tilt", event.timestamp / 1_000_000L);
+        }
+    };
     static final String PINCH_WAKE = "pinch_wake";
     private boolean nativeDownFlipGuard;
     private java.lang.reflect.Method setNotHangWristToSleep;
@@ -96,13 +130,14 @@ public final class WristGestureService extends AccessibilityService {
     };
     private final SharedPreferences.OnSharedPreferenceChangeListener preferenceChanged = (p, key) -> {
         if (key == null || AUTO_WORKOUT.equals(key) || ENABLED.equals(key)) updateWorkoutTracking();
+        if (key == null || RAISE_WAKE.equals(key) || ENABLED.equals(key)) updateRaiseListener();
         if (key == null || SENSITIVITY.equals(key) || CYCLING.equals(key) || WORN_ONLY.equals(key)
                 || key.startsWith(WristMotion.PROFILE_PREFIX)
                 || key.startsWith("action.") || key.startsWith("target.")) {
             motion.stop();
             running = false;
         }
-        if (key == null || HANDS_FREE.equals(key) || ENABLED.equals(key)) {
+        if (key == null || HANDS_FREE.equals(key) || ENABLED.equals(key) || CALL_GESTURES.equals(key)) {
             cancelShake();
             clearFocus();
             facePaging = false;
@@ -134,14 +169,18 @@ public final class WristGestureService extends AccessibilityService {
             boolean on = display.getState() == Display.STATE_ON;
             if (displayWasOn != on) {
                 displayWasOn = on;
-                if (on) recoverAfterWake();
-                else suspendForSleep();
+                if (on) {
+                    displayOnAt = android.os.SystemClock.elapsedRealtime();
+                    recoverAfterWake();
+                } else suspendForSleep();
             }
         }
     };
 
     private void suspendForSleep() {
         cancelWakeFlip();
+        ignoreWakePinchUntil = 0;
+        ui.removeCallbacks(stopUnfinishedWake);
         wakeStarted = lastMotionActionAt = lastPinchAt = 0;
         ui.removeCallbacks(retryWake);
         wakeDeadline = 0;
@@ -215,13 +254,16 @@ public final class WristGestureService extends AccessibilityService {
         updateWorkoutTracking();
         wearMonitor.start(this,worn->{
             if(motion!=null){
+                wornConfirmed = worn;
                 motion.authoritativeWearingChanged(worn);
                 android.util.Log.i("WatchWristGesture","authoritative MCU worn="+worn
                         +" sensorArmed="+motion.armed());
             }
         });
         connected = this;
+        updateRaiseListener();
         displayWasOn = isDisplayOn();
+        if (displayWasOn) displayOnAt = android.os.SystemClock.elapsedRealtime();
         syncNativeMusicPinchPriority();
         // Register the MCU double-tap callback even if the accessibility service reconnects
         // while the display is asleep. Refresh keeps this listener independent of motion sensors.
@@ -247,9 +289,10 @@ public final class WristGestureService extends AccessibilityService {
     private void refresh() {
         EnumSet<Gesture> next = EnumSet.noneOf(Gesture.class);
         boolean enabled = prefs.getBoolean(ENABLED, false);
+        boolean awake = interactive();
         if (WristGestureRules.nativePinchListenerRequired(enabled,
-                prefs.getBoolean(PINCH_WAKE, true), handsFree(), interactive())) startPinch();
-        if (enabled && !practice && interactive()) {
+                prefs.getBoolean(PINCH_WAKE, true) || WristWakeActivity.selected(this), handsFree(), awake)) startPinch();
+        if (enabled && !practice && awake) {
             for (Gesture gesture : Gesture.values()) {
                 if (gesture == Gesture.PINCH) continue;
                 Gesture mapped = mappedGesture(gesture);
@@ -262,7 +305,15 @@ public final class WristGestureService extends AccessibilityService {
                 }
             }
         }
-        if (running && next.equals(activeGestures)) return;
+        listenForMotion(next);
+    }
+
+    private void listenForMotion(EnumSet<Gesture> next) {
+        boolean single = handsFree() || shortcut(Gesture.DOUBLE_SHAKE) == WristGestureRules.DECLINE_CALL
+                || boundAction(Gesture.DOUBLE_SHAKE, currentRule(Gesture.DOUBLE_SHAKE),
+                        WristGestureRules.GESTURE_SHAKE) == WristGestureRules.BACK_OR_HOME;
+        if (running && next.equals(activeGestures) && singleShake == single) return;
+        singleShake = single;
         activeGestures = next;
         if (next.isEmpty()) {
             if (running) motion.stop();
@@ -272,9 +323,7 @@ public final class WristGestureService extends AccessibilityService {
         EnumMap<Gesture, WristGestureProfile> profiles = new EnumMap<>(Gesture.class);
         for (Gesture gesture : next) profiles.put(gesture, WristMotion.profile(prefs, gesture));
         motionStarted = android.os.SystemClock.uptimeMillis();
-        running = motion.start(profiles, false, handsFree()
-                || boundAction(Gesture.DOUBLE_SHAKE, currentRule(Gesture.DOUBLE_SHAKE),
-                        WristGestureRules.GESTURE_SHAKE) == WristGestureRules.BACK_OR_HOME,
+        running = motion.start(profiles, false, singleShake,
                 WristWorkoutProfile.select(prefs.getBoolean(AUTO_WORKOUT, true), workout,
                         prefs.getBoolean(CYCLING, false)));
         android.util.Log.i("WatchWristGesture", "motion listening=" + running + " gestures=" + next);
@@ -291,7 +340,31 @@ public final class WristGestureService extends AccessibilityService {
 
     private boolean handsFree() { return prefs != null && prefs.getBoolean(HANDS_FREE, false); }
 
+    private int shortcut(Gesture gesture) {
+        if (callControls == null) return WristGestureRules.INHERIT;
+        return WristGestureRules.incomingShortcut(gesture,
+                prefs.getBoolean(CALL_GESTURES, true) && prefs.getBoolean(ENABLED, false), true);
+    }
+
+    private boolean routeCallGesture(Gesture gesture) {
+        int action = shortcut(gesture);
+        if (!WristGestureRules.callAction(action)) return false;
+        cancelShake();
+        cancelSmartTransition();
+        boolean clicked = callControls.press(action == WristGestureRules.ANSWER_CALL);
+        if (clicked) {
+            clearFocus();
+            vibrate(this);
+            lastMotionActionAt = android.os.SystemClock.uptimeMillis();
+        }
+        android.util.Log.i("WatchWristGesture", "incoming gesture=" + gesture + " clicked=" + clicked);
+        // The visible invitation owns this input even while waiting for the phone's acknowledgement.
+        return true;
+    }
+
     private int boundAction(Gesture gesture, String rule, String suffix) {
+        int preset = shortcut(gesture);
+        if (WristGestureRules.callAction(preset)) return preset;
         int callAction = action(WristGestureRules.WECHAT_CALL, suffix);
         if (WristGestureRules.callAction(callAction) && callButton(callAction) != null) return callAction;
         int action = handsFree() ? WristGestureRules.handsFreeAction(gesture, focusMode) : action(rule, suffix);
@@ -299,12 +372,14 @@ public final class WristGestureService extends AccessibilityService {
             action = WristGestureRules.resolvePinchAction(action, handsFree(), focusMode,
                     WristGestureRules.WATCH_FACE.equals(rule),
                     prefs.contains(WristGestureRules.actionKey(rule, suffix)));
+            boolean special = overlay == WristGestureRules.Overlay.FLUID
+                    || overlay == WristGestureRules.Overlay.MESSAGE_BANNER
+                    || MUSIC.equals(foreground) && overlay == WristGestureRules.Overlay.NONE;
+            return WristGestureRules.pinchPageAction(action, onWatchFace(), isFaceCard(),
+                    panelVisible || overlay == WristGestureRules.Overlay.MESSAGE,
+                    prefs.getBoolean(PINCH_SWIPE_DOWN, false), special);
         }
-        return gesture == Gesture.PINCH && !focusMode
-                ? WristGestureRules.pinchPageAction(action, prefs.getBoolean(PINCH_SWIPE_DOWN, false),
-                        panelVisible || WristGestureRules.NOTIFICATIONS.equals(rule)
-                                || overlay == WristGestureRules.Overlay.MESSAGE
-                                || overlay == WristGestureRules.Overlay.MESSAGE_BANNER) : action;
+        return action;
     }
 
     private Gesture mappedGesture(Gesture gesture) {
@@ -348,6 +423,7 @@ public final class WristGestureService extends AccessibilityService {
 
     private void onGesture(Gesture gesture) {
         if (!running || practice || !interactive() || swipeInProgress) return;
+        if (motion.permitsPinch() && routeCallGesture(gesture)) return;
         long now = android.os.SystemClock.uptimeMillis();
         boolean waitingForSecondShake = gesture == Gesture.DOUBLE_SHAKE && !shakePackage.isEmpty();
         if (!waitingForSecondShake && lastMotionActionAt != 0 && now - lastMotionActionAt < 350) {
@@ -419,6 +495,7 @@ public final class WristGestureService extends AccessibilityService {
             return true;
         }
         switch (action) {
+            case WristGestureRules.PAGE_UP_STROKE:
             case WristGestureRules.NEXT:
             case WristGestureRules.PREV:
                 showFeedback(focusMode ? "已到边界" : "当前方向无可翻页", false);
@@ -460,6 +537,7 @@ public final class WristGestureService extends AccessibilityService {
                 clearFocus();
                 return performGlobalAction(GLOBAL_ACTION_HOME);
             case WristGestureRules.SCROLL_DOWN: return swipeDown();
+            case WristGestureRules.PAGE_UP_STROKE: return nextContentPage();
             case WristGestureRules.SWIPE_UP_NOTIFICATIONS:
                 return swipeWatchEdge(true);
             case WristGestureRules.RECENT:      return performGlobalAction(GLOBAL_ACTION_RECENTS);
@@ -484,11 +562,13 @@ public final class WristGestureService extends AccessibilityService {
     }
 
     private AccessibilityNodeInfo callButton(int action) {
-        if (!panelVisible && overlay != WristGestureRules.Overlay.MESSAGE) return null;
+        boolean localCard = getPackageName().equals(foreground);
+        if (!localCard && !panelVisible && overlay != WristGestureRules.Overlay.MESSAGE) return null;
         AccessibilityNodeInfo root = overlayRoot != null ? overlayRoot : activeRoot();
         if (root == null || root.getPackageName() == null) return null;
         String owner = root.getPackageName().toString();
-        if (!SYSTEM_UI.equals(owner) && !LAUNCHER.equals(owner) && !"com.android.systemui".equals(owner)) return null;
+        if (!SYSTEM_UI.equals(owner) && !LAUNCHER.equals(owner) && !"com.android.systemui".equals(owner)
+                && !(localCard && getPackageName().equals(owner))) return null;
         String label = WristGestureRules.actionLabel(WristGestureRules.WECHAT_CALL, action);
         String other = action == WristGestureRules.ANSWER_CALL ? WristGestureRules.DECLINE_CALL_LABEL : WristGestureRules.ANSWER_CALL_LABEL;
         AccessibilityNodeInfo found = null;
@@ -527,7 +607,33 @@ public final class WristGestureService extends AccessibilityService {
                 || node.getContentDescription() != null && label.contentEquals(node.getContentDescription());
     }
 
+    private boolean nextContentPage() {
+        if (onWatchFace() || focusMode || swipeInProgress) return false;
+        if (panelVisible) return pageNotifications(true);
+        if (overlay != WristGestureRules.Overlay.NONE) return pageOverlay(true);
+        AccessibilityNodeInfo root = activeRoot();
+        if (root == null || chargingWindow(root)) return false;
+        if (isFaceCard()) return scrollCard(true);
+        if (controlsVisible) root = visibleNode(root, CONTROLS_ID);
+        else if (appListVisible) root = visibleNode(root, APP_LIST_ID);
+        if (root == null) return false;
+        AccessibilityNodeInfo list = scrollable(root, 0);
+        return swipePage(list == null ? root : list, false, true);
+    }
+
+    private boolean scrollCard(boolean up) {
+        AccessibilityNodeInfo root = activeRoot();
+        if (root == null || chargingWindow(root)) return false;
+        AccessibilityNodeInfo list = shortcutsVisible ? visibleNode(root, SHORTCUTS_ID) : null;
+        if (list == null) list = scrollable(root, 0);
+        if (list == null && !up) return false;
+        // The launcher may report success for a semantic scroll while pulling the
+        // panel in the other direction. Send a single unambiguous finger stroke.
+        return swipePage(list == null ? root : list, false, up);
+    }
+
     private boolean swipeDown() {
+        if (isFaceCard()) return scrollCard(false);
         if (overlay != WristGestureRules.Overlay.NONE) {
             AccessibilityNodeInfo list = scrollable(overlayRoot, 0);
             AccessibilityNodeInfo target = list != null ? list : overlayRoot;
@@ -674,7 +780,7 @@ public final class WristGestureService extends AccessibilityService {
     private boolean isFaceCard() {
         return overlay == WristGestureRules.Overlay.NONE
                 && (shortcutsVisible || HEALTH_CARDS.equals(foreground)
-                    || LAUNCHER.equals(foreground) && facePaging && !onWatchFace()
+                    || LAUNCHER.equals(foreground) && !onWatchFace()
                         && !controlsVisible && !panelVisible && !appListVisible);
     }
 
@@ -898,7 +1004,6 @@ public final class WristGestureService extends AccessibilityService {
     }
 
     private boolean toggleFaceDirection() {
-        if (facePaging && !onWatchFace() && !openLauncherSurface(false)) return false;
         facePaging = !facePaging;
         String label = facePaging ? "左右翻页" : "上下滑";
         if (prefs.getBoolean(SHOW_INDICATOR, true)) showFeedback(label, true);
@@ -995,10 +1100,10 @@ public final class WristGestureService extends AccessibilityService {
         float axisStart = direction.horizontal ? area.left : area.top;
         float length = direction.horizontal ? area.width() : area.height();
         if (length < (horizontal ? size.x : size.y) / 8f) return false;
-        float start = axisStart + length * (direction.forward ? .97f : .03f);
-        float end = axisStart + length * (direction.forward ? .03f : .97f);
+        float start = direction.start(axisStart, length);
+        float end = direction.end(axisStart, length);
         float cx = area.exactCenterX(), cy = area.exactCenterY();
-        String label = "page swipe " + direction;
+        String label = "page swipe " + direction + " from=" + Math.round(start) + " to=" + Math.round(end);
         return direction.horizontal ? dispatchSwipe(start, cy, end, cy, label)
                 : dispatchSwipe(cx, start, cx, end, label);
     }
@@ -1062,7 +1167,7 @@ public final class WristGestureService extends AccessibilityService {
     private static final String FLUID_PROGRESS_ID = LAUNCHER + ":id/node_progress";
     private static final String FACE_ID = LAUNCHER + ":id/watch_face_layout";
     private static final String FLUID_SHOW_SETTING = "cloud_card_show";
-    private static final String FLUID_SHORTCUT = "com.oplus.fluidcloud/com.oplus.fluidcloud.CardService";
+    private static final String FLUID_SHORTCUT = WristGestureRules.FLUID_SHORTCUT;
     private static final String MESSAGE_LIST_ID = SYSTEM_UI + ":id/rv";
     private static final String MESSAGE_CONTENT_ID = SYSTEM_UI + ":id/layout_card";
     private static final String MESSAGE_CARD_LIST_ID = SYSTEM_UI + ":id/recycler_view";
@@ -1148,6 +1253,20 @@ public final class WristGestureService extends AccessibilityService {
     }
     private boolean displayWasOn;
     private final Runnable retryWake = this::recoverWakeWindow;
+    private final Runnable stopUnfinishedWake = () -> {
+        if (connected == this && !interactive()) suspendForSleep();
+    };
+
+    private void prepareHandsFreeMotion() {
+        if (running || practice || !handsFree() || !prefs.getBoolean(ENABLED, false)) return;
+        // Fixed hands-free bindings are independent of the accessibility tree.
+        // Start settling while the low-power display is handing off to Android.
+        EnumSet<Gesture> gestures = EnumSet.allOf(Gesture.class);
+        gestures.remove(Gesture.PINCH);
+        listenForMotion(gestures);
+        ui.removeCallbacks(stopUnfinishedWake);
+        ui.postDelayed(stopUnfinishedWake, 900);
+    }
 
     private void recoverAfterWake() {
         ui.removeCallbacks(retryWake);
@@ -1156,6 +1275,7 @@ public final class WristGestureService extends AccessibilityService {
             wakeStarted = now;
             restartedSensors = false;
             wakeDeadline = now + 4000;
+            wearMonitor.refresh();
         }
         ui.post(retryWake);
     }
@@ -1166,6 +1286,7 @@ public final class WristGestureService extends AccessibilityService {
             return;
         }
         if (interactive()) {
+            prepareHandsFreeMotion();
             AccessibilityNodeInfo root = activeRoot();
             updateGesturePage(root);
             refresh();
@@ -1177,7 +1298,7 @@ public final class WristGestureService extends AccessibilityService {
                 motion.stop();
                 running = false;
                 refresh();
-                android.util.Log.i("WatchWristGesture", "wake retry missing accelerometer samples");
+                android.util.Log.i("WatchWristGesture", "wake retry missing motion samples");
             }
             if (root != null && readyGesturePage() && (activeGestures.isEmpty()
                     || running && motion.hasFreshSample() && motion.armed())
@@ -1242,6 +1363,7 @@ public final class WristGestureService extends AccessibilityService {
     }
 
     private boolean nativePinchOwnsPage() {
+        if (shortcut(Gesture.PINCH) == WristGestureRules.ANSWER_CALL) return false;
         int callAction = action(WristGestureRules.WECHAT_CALL, WristGestureRules.GESTURE_PINCH);
         if (WristGestureRules.callAction(callAction) && callButton(callAction) != null) return false;
         android.content.ContentResolver resolver = getContentResolver();
@@ -1250,6 +1372,7 @@ public final class WristGestureService extends AccessibilityService {
                 WristGestureRules.GESTURE_PINCH);
         if (WristGestureRules.focusedMusicPinchPriority(focusMode && MUSIC.equals(foreground), localPinch))
             return false;
+        if(handsFree()&&isFaceCard())return false;
         if (WristGestureRules.preferLocalPinch(handsFree(),
                 panelVisible || "com.oplus.fluidcloud".equals(foreground), overlay,
                 MUSIC.equals(foreground), focusMode)
@@ -1451,11 +1574,11 @@ public final class WristGestureService extends AccessibilityService {
                 }
                 cancelSmartTransition();
                 if (!onWatchFace()) return;
-                if (FLUID_SHORTCUT.equals(Settings.System.getString(getContentResolver(),
-                        "heytap_gesture_quick_launch_component")) && requestFluid()) return;
+                if ((FLUID_SHORTCUT.equals(Settings.System.getString(getContentResolver(),
+                        "heytap_gesture_quick_launch_component")) || WristWakeActivity.selected(this))
+                        && requestFluid()) return;
                 if (phoneMusicPlaying() && requestPhoneMusic()) return;
-                if (prefs.getBoolean(PINCH_SWIPE_DOWN, false)) swipeDown();
-                else if (facePaging) stepPage(true);
+                if (facePaging) stepPage(true);
                 return;
             case RETURN_TO_FLUID:
                 if (onWatchFace()) {
@@ -1711,40 +1834,95 @@ public final class WristGestureService extends AccessibilityService {
         return null;
     }
 
+    private void updateRaiseListener() {
+        boolean enabled = prefs.getBoolean(ENABLED, false) && prefs.getBoolean(RAISE_WAKE, true);
+        if (enabled == raiseListening) return;
+        raiseListening = enabled;
+        wearMonitor.listenForRaise(enabled, this::onRaise);
+        SensorManager sensors = getSystemService(SensorManager.class);
+        if (sensors == null) return;
+        if (!enabled) {
+            sensors.unregisterListener(tiltListener);
+            return;
+        }
+        Sensor tilt = sensors.getDefaultSensor(WRIST_TILT_GESTURE, true);
+        boolean listening = tilt != null && sensors.registerListener(tiltListener, tilt,
+                SensorManager.SENSOR_DELAY_NORMAL, ui);
+        android.util.Log.i("WatchWristGesture", "wake-up wrist tilt listener=" + listening);
+    }
+
+    private boolean quietMode() {
+        android.content.ContentResolver resolver = getContentResolver();
+        return Settings.System.getInt(resolver, "sleep_mode", 0) != 0
+                || Settings.Global.getInt(resolver, "sleep_mode_start_now", 0) != 0
+                || Settings.Global.getInt(resolver, "health_sleep_state", 0) != 0
+                || Settings.Global.getInt(resolver, "theater_mode_on", 0) != 0
+                || Settings.Global.getInt(resolver, "zen_mode", 0) != 0;
+    }
+
+    private void onRaise(String source, long eventTime) {
+        if (!raiseListening || connected != this || practice || interactive()) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        android.util.Log.d("WatchWristGesture", "raise event=" + source + " ageMs=" + (now - eventTime));
+        boolean systemLift = Settings.System.getInt(getContentResolver(), "lift_wrist_switch", 0) == 1
+                && Settings.System.getInt(getContentResolver(), "tilt_to_wake_switch", 1) == 1;
+        if (!WristGestureRules.raiseMayWake(wornConfirmed && motion.permitsPinch(), systemLift, quietMode(),
+                getSystemService(KeyguardManager.class).isKeyguardLocked(), now - eventTime,
+                now - lastNativeWakeAt)) return;
+        wakeForGesture(source, now);
+    }
+
+    private boolean pinchOnlyWakes() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        return WristGestureRules.pinchOnlyWakes(interactive(), now - displayOnAt, now - lastNativeWakeAt);
+    }
+
+    static void onWakeShortcut() {
+        WristGestureService service = connected;
+        if (service == null || !service.prefs.getBoolean(ENABLED, false)) return;
+        if (service.pinchOnlyWakes()) {
+            service.ignoreWakePinchUntil = android.os.SystemClock.elapsedRealtime() + 550;
+            service.cancelSmartTransition();
+            if (!service.interactive()) service.wakeByNativePinch();
+            else service.recoverAfterWake();
+        }
+    }
+
     private void wakeByNativePinch() {
         long now = android.os.SystemClock.elapsedRealtime();
         boolean worn = motion != null && motion.permitsPinch();
         boolean fullyInteractive = interactive();
         boolean cooldownElapsed = now - lastNativeWakeAt >= 1_500;
         if (prefs == null || !WristGestureRules.nativePinchMayWake(
-                prefs.getBoolean(ENABLED, false), prefs.getBoolean(PINCH_WAKE, true),
+                prefs.getBoolean(ENABLED, false), prefs.getBoolean(PINCH_WAKE, true) || WristWakeActivity.selected(this),
                 worn, fullyInteractive, cooldownElapsed)) return;
-        lastNativeWakeAt=now;
+        if (!quietMode() && !getSystemService(KeyguardManager.class).isKeyguardLocked())
+            wakeForGesture("pinch", now);
+    }
+
+    private void wakeForGesture(String source, long now) {
+        lastNativeWakeAt = now;
         PowerManager power = getSystemService(PowerManager.class);
-        if (power != null) {
+        if (power != null && !power.isInteractive() && !isDisplayOn()) {
             try {
                 PowerManager.WakeLock wakeLock = power.newWakeLock(
                         PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                        "dev.ohealth.watchlocal:NativePinchWake");
+                        "dev.ohealth.watchlocal:WristGestureWake");
                 wakeLock.setReferenceCounted(false);
-                wakeLock.acquire(2_000);
+                wakeLock.acquire(1200);
             } catch (RuntimeException failure) {
-                android.util.Log.w("WatchWristGesture", "native pinch wake lock unavailable "
+                android.util.Log.w("WatchWristGesture", "gesture wake lock unavailable "
                         + failure.getClass().getSimpleName());
             }
         }
-        try{
-            startActivity(launcherIntent().putExtra("extra_show_watch",true)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP));
-            android.util.Log.i("WatchWristGesture", "native pinch forced wake-face worn=" + worn
-                    + " displayOn=" + isDisplayOn() + " interactive=" + fullyInteractive);
-        }catch(RuntimeException failure){
-            android.util.Log.w("WatchWristGesture","native pinch wake failed "+failure.getClass().getSimpleName());
-        }
+        android.util.Log.i("WatchWristGesture", "gesture wake requested via " + source);
+        prepareHandsFreeMotion();
+        recoverAfterWake();
     }
 
     private void onPinch(int result) {
         if (result != McuPinch.PINCH) return;
+        if (android.os.SystemClock.elapsedRealtime() < ignoreWakePinchUntil) return;
         if (!interactive()) {
             wakeByNativePinch();
             return;
@@ -1759,6 +1937,10 @@ public final class WristGestureService extends AccessibilityService {
         }
         boolean wasFace = onWatchFace();
         if (updateGesturePage(root)) refresh();
+        if (onWatchFace() && WristWakeActivity.selected(this) && pinchOnlyWakes()) {
+            android.util.Log.i("WatchPinchPager", "consumed wake pinch on face");
+            return;
+        }
         if (pinchPracticeActive()) {
             pinchPractice.run();
             android.util.Log.d("WatchPinchPager", "practice pinch received");
@@ -1770,6 +1952,7 @@ public final class WristGestureService extends AccessibilityService {
         if (lastPinchAt != 0 && now - lastPinchAt < 330) return;
         lastPinchAt = now;
         cancelShake();
+        if (!practice && routeCallGesture(Gesture.PINCH)) return;
         if (!practice && prefs.getBoolean(ENABLED, false)
                 && WristGestureRules.callAction(boundAction(Gesture.PINCH, currentRule(Gesture.PINCH),
                         WristGestureRules.GESTURE_PINCH))) {
@@ -1833,9 +2016,27 @@ public final class WristGestureService extends AccessibilityService {
         return false;
     }
 
+    private void verifyWeChatDialog(int windowId) {
+        Runnable listener = onWeChatDialog;
+        if (listener == null || windowId < 0) return;
+        // A window-state event can precede loss of input focus. Re-check the
+        // exact window so a newer app or notification cannot trigger recovery.
+        ui.postDelayed(() -> {
+            if (connected != this || listener != onWeChatDialog || !interactive()) return;
+            AccessibilityNodeInfo current = activeRoot();
+            if (current != null && current.getWindowId() == windowId
+                    && SYSTEM_UI.contentEquals(current.getPackageName())) listener.run();
+        }, 120);
+    }
+
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
         if (prefs == null) return;
         int typeId = event.getEventType();
+        if (onWeChatDialog != null && typeId == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                && WristGestureRules.Overlay.wechatNotificationActivity(
+                        String.valueOf(event.getPackageName()), String.valueOf(event.getClassName()))) {
+            verifyWeChatDialog(event.getWindowId());
+        }
         if (typeId == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
                 && !LAUNCHER.contentEquals(event.getPackageName() == null ? "" : event.getPackageName())
                 && !SYSTEM_UI.contentEquals(event.getPackageName() == null ? "" : event.getPackageName())
@@ -1902,6 +2103,10 @@ public final class WristGestureService extends AccessibilityService {
     }
 
     @Override public void onDestroy() {
+        ui.removeCallbacks(stopUnfinishedWake);
+        SensorManager sensors = getSystemService(SensorManager.class);
+        if (raiseListening && sensors != null) sensors.unregisterListener(tiltListener);
+        raiseListening = false;
         ui.removeCallbacks(panelCheck);
         ui.removeCallbacks(panelRecheck);
         ui.removeCallbacks(syncActiveWindow);

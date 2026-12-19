@@ -4,6 +4,7 @@ package dev.ohealth.watchlocal;
 final class WristMotionGate {
     private static final long START_SETTLE_MS = 420;
     private static final long MCU_WEAR_HOLD_MS = 20_000;
+    private static final long OFF_WRIST_CONFIRM_MS = 650;
     private static final long WAKE_QUIET_MS = 100;
     private static final long QUIET_MS = 150;
     private static final long ROUGH_MS = 420;
@@ -14,9 +15,12 @@ final class WristMotionGate {
     private long authoritativeAt;
     private boolean authoritativeWorn;
     private boolean armed;
+    private boolean everWorn;
+    private long offWristAt = -1;
 
     void reset() {
-        if (authoritativeAt == 0) worn = true; else worn = authoritativeWorn;
+        // Keep the last confirmed state across screen-off/re-registration. A transient
+        // MCU off-wrist event must not bypass confirmation just because sensors restart.
         previous = armAfter = quiet = rough = 0;
         armed = false;
         armWindow = workout == WristWorkoutProfile.NORMAL ? WAKE_QUIET_MS : workout.settleMs;
@@ -38,6 +42,23 @@ final class WristMotionGate {
         applyWorn(wearing,now);
     }
     private void applyWorn(boolean wearing,long now) {
+        if (wearing) {
+            everWorn = true;
+            offWristAt = -1;
+        } else if (worn && everWorn) {
+            if (offWristAt < 0) offWristAt = now;
+            confirmOffWrist(now);
+            return;
+        }
+        setWorn(wearing, now);
+    }
+    private void confirmOffWrist(long now) {
+        if (offWristAt >= 0 && now - offWristAt >= OFF_WRIST_CONFIRM_MS) {
+            offWristAt = -1;
+            setWorn(false, now);
+        }
+    }
+    private void setWorn(boolean wearing,long now) {
         if (worn == wearing) return;
         worn = wearing;
         armed = false;
@@ -46,7 +67,10 @@ final class WristMotionGate {
         armAfter = now + START_SETTLE_MS;
     }
 
-    boolean permitsPinch(long now) { return (!wornOnly || worn) && now >= armAfter; }
+    boolean permitsPinch(long now) {
+        confirmOffWrist(now);
+        return (!wornOnly || worn) && now >= armAfter;
+    }
 
     boolean sample(long now, float x, float y, float z) {
         long dt = previous == 0 ? 0 : now - previous;

@@ -5,7 +5,10 @@ final class CallReadiness {
     private boolean stable, failed;
     void ringingStable() { stable = true; }
     void failed() { failed = true; }
+    static boolean hasControls(boolean direct, boolean answer, boolean decline) {
+        return direct || (answer && decline);
+    }
     boolean canHold(boolean direct, boolean answer, boolean decline) {
-        return !failed && stable && (direct || (answer && decline));
+        return !failed && stable && hasControls(direct, answer, decline);
     }
 }

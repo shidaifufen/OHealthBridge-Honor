@@ -95,8 +95,11 @@ def watch(edition, provisioning=False):
         components.update((".ResultActivity", ".LocalVoiceService", ".CompanionCallService"))
     if nav or voice:
         components.add(".WatchRelayProvider")
+    if nav and voice:
+        components.add(".WeChatCallActivity")
     if gestures:
-        components.update((".WristGestureActivity", ".WristBindingPickerActivity",
+        permissions.add("WAKE_LOCK")
+        components.update((".WristGestureActivity", ".WristWakeActivity", ".WristBindingPickerActivity",
                            ".WristGestureDetailActivity", ".WristGestureTuningActivity", ".WristGestureService"))
     if voice:
         permissions.update(("MANAGE_OWN_CALLS", "FOREGROUND_SERVICE_PHONE_CALL"))

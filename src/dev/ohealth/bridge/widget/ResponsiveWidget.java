@@ -13,7 +13,7 @@ public final class ResponsiveWidget {
         ArrayList<SizeF> sizes=options.getParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES);
         if(sizes!=null&&!sizes.isEmpty()){
             Map<SizeF,RemoteViews> layouts=new LinkedHashMap<>();
-            for(SizeF size:sizes)if(valid(size.getWidth(),size.getHeight())&&layouts.size()<16)
+            for(SizeF size:sizes)if(size!=null&&valid(size.getWidth(),size.getHeight())&&layouts.size()<16)
                 layouts.put(size,factory.create(size.getWidth(),size.getHeight()));
             if(!layouts.isEmpty())return new RemoteViews(layouts);
         }

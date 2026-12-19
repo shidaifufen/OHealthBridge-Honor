@@ -49,6 +49,16 @@ public final class WristGestureDetailActivity extends WatchPage {
         for (int i = 0; i < LOCATIONS.length; i++) {
             String rule = LOCATIONS[i];
             String label = LOCATION_LABELS[i];
+            if (WristGestureRules.WECHAT_CALL.equals(rule)) {
+                int shortcut = WristGestureRules.incomingShortcut(gesture,
+                        prefs.getBoolean(WristGestureService.CALL_GESTURES, true), true);
+                if (WristGestureRules.callAction(shortcut)) {
+                    TextView row = body(contexts, label + " · " + WristGestureRules.actionLabel(rule, shortcut)
+                            + "\n关闭微信来电快捷手势后可自定义");
+                    row.setTag(rule);
+                    continue;
+                }
+            }
             TextView row = action(contexts, ruleLabel(label, rule), () ->
                     chooseAction(label, rule));
             row.setTag(rule);
@@ -96,7 +106,7 @@ public final class WristGestureDetailActivity extends WatchPage {
     private void refreshContexts() {
         for (int i = 0; i < LOCATIONS.length; i++) {
             TextView row = contexts.findViewWithTag(LOCATIONS[i]);
-            row.setText(ruleLabel(LOCATION_LABELS[i], LOCATIONS[i]));
+            if (row.isClickable()) row.setText(ruleLabel(LOCATION_LABELS[i], LOCATIONS[i]));
         }
     }
 

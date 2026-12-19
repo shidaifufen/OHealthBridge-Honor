@@ -49,6 +49,7 @@ public final class WatchVoiceProvider extends ContentProvider {
                 // process, which answers/declines the VoIP session there.
                 android.os.Bundle request=new android.os.Bundle();
                 request.putBoolean("answer",accept);
+                if (!query.isEmpty()) request.putString("call_id", query);
                 android.os.Bundle response=ctx.getContentResolver().call(
                         android.net.Uri.parse("content://dev.ohealth.watchlocal.relay"),"call_control",null,request);
                 boolean ok=response!=null&&response.getBoolean("ok",false);

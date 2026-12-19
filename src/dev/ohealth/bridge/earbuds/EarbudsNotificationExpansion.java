@@ -16,10 +16,16 @@ public final class EarbudsNotificationExpansion {
         if (installed || !"HONOR".equalsIgnoreCase(Build.MANUFACTURER)) return;
         try {
             Class<?> clicker = Class.forName("com.android.systemui.statusbar.notification.NotificationClicker", false, loader);
+            Class<?> rowType = Class.forName("com.android.systemui.statusbar.notification.row.ExpandableNotificationRow", false, loader);
             installed = Xp.hookMethod(clicker, "onClick", new Class<?>[]{View.class}, new Xp.MethodHook() {
                 @Override protected Object before(XposedInterface.Chain chain) {
                     View row = (View) chain.getArg(0);
                     if (row == null) return PROCEED;
+                    // MagicOS also passes NotifContainerLayout for unrelated rows. Do
+                    // not probe getEntry on every notification click (it logs a stack).
+                    while (!rowType.isInstance(row) && row.getParent() instanceof View)
+                        row = (View) row.getParent();
+                    if (!rowType.isInstance(row)) return PROCEED;
                     try {
                         Object entry = Xp.callMethod(row, "getEntry");
                         Object source = entry == null ? null : Xp.callMethod(entry, "getSbn");

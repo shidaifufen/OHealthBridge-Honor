@@ -24,6 +24,10 @@ public final class HonorEarbudsSource {
         }catch(Exception ignored){}
     }
     private static void reconnect(String target,int mode,ClassLoader cl)throws Exception{
+        AudioManager audio=context.getSystemService(AudioManager.class);
+        if(audio!=null&&audio.getMode()!=AudioManager.MODE_NORMAL){
+            linkStatus(target,false,"通话期间请通过系统切换音频");return;
+        }
         android.bluetooth.BluetoothAdapter adapter=android.bluetooth.BluetoothAdapter.getDefaultAdapter();
         if(adapter==null||!adapter.isEnabled()){linkStatus(target,false,"请先开启蓝牙");return;}
         android.bluetooth.BluetoothDevice device=adapter.getRemoteDevice(target);
@@ -33,8 +37,10 @@ public final class HonorEarbudsSource {
         reconnectTarget=target;reconnectDeadline=SystemClock.elapsedRealtime()+20_000;
         linkStatus(target,true,"正在连接");
         Class<?> helper=Class.forName("u0.d",false,cl);Object nativeConnection=helper.getMethod("o").invoke(null);
-        helper.getMethod("u",Context.class,String.class).invoke(nativeConnection,context,target);
-        MAIN.postDelayed(HonorEarbudsSource::finishReconnect,700);
+        try{
+            helper.getMethod("u",Context.class,String.class).invoke(nativeConnection,context,target);
+            MAIN.postDelayed(HonorEarbudsSource::finishReconnect,700);
+        }catch(Exception failure){reconnectTarget=null;linkStatus(target,false,"系统耳机连接接口不可用");throw failure;}
     }
     private static void finishReconnect(){
         String target=reconnectTarget;if(target==null)return;
@@ -73,6 +79,9 @@ public final class HonorEarbudsSource {
                 Object result=chain.proceed();String target=reconnectTarget;
                 if(target==null||context==null||SystemClock.elapsedRealtime()>reconnectDeadline)return result;
                 AudioManager audio=context.getSystemService(AudioManager.class);if(audio!=null&&audio.getMode()!=AudioManager.MODE_NORMAL)return result;
+                // This recovery is for missing media audio only. Re-requesting HFP can
+                // compete with the watch/VoIP route; the system owns headset routing.
+                if(!Integer.valueOf(android.bluetooth.BluetoothProfile.A2DP).equals(chain.getArg(0)))return result;
                 android.bluetooth.BluetoothProfile profile=(android.bluetooth.BluetoothProfile)chain.getArg(1);
                 android.bluetooth.BluetoothDevice remote=android.bluetooth.BluetoothAdapter.getDefaultAdapter().getRemoteDevice(target);
                 // Honor's callback exits on any ACL link, even when the audio profiles are still disconnected.

@@ -23,18 +23,19 @@ public final class EarbudsWidget extends AppWidgetProvider {
     static int res(Context c,String type,String n){return c.getResources().getIdentifier(n,type,c.getPackageName());}
     static int id(Context c,String n){return res(c,"id",n);}
     public void onUpdate(Context c,AppWidgetManager m,int[]ids){refresh(c);request(c,"refresh",-1);}
-    private static long lastOptionsChangeMs;
     public void onAppWidgetOptionsChanged(Context c,AppWidgetManager m,int widgetId,Bundle options){
-        // The launcher fires this repeatedly during slide-to-home animations; debounce to avoid
-        // flickering from rapid RemoteViews rebuilds while the transition is in flight.
-        long now=android.os.SystemClock.uptimeMillis();
-        if(now-lastOptionsChangeMs<120){lastOptionsChangeMs=now;return;}
-        lastOptionsChangeMs=now;
+        // A process-wide debounce dropped the final resize, including updates for
+        // another widget. Android caches the resulting RemoteViews until next change.
         updateWidget(c,m,widgetId,options);
     }
     private static void updateWidget(Context c,AppWidgetManager m,int widgetId,Bundle options){
-        m.updateAppWidget(widgetId,dev.ohealth.bridge.widget.ResponsiveWidget.render(c,options,
-                (w,h)->view(c,false,true,dev.ohealth.bridge.widget.ResponsiveWidget.earbudLayout(w,h))));
+        try {
+            m.updateAppWidget(widgetId,dev.ohealth.bridge.widget.ResponsiveWidget.render(c,options,
+                    (w,h)->view(c,false,true,dev.ohealth.bridge.widget.ResponsiveWidget.earbudLayout(w,h))));
+        } catch (RuntimeException error) {
+            android.util.Log.w("OHealthEarbuds", "responsive widget failed; using compact layout #"+widgetId,error);
+            m.updateAppWidget(widgetId,view(c,false,true,"earbuds_widget_strip"));
+        }
     }
     public void onReceive(Context c,Intent i){super.onReceive(c,i);
         if (ACTION_CYCLE.equals(i.getAction())) {
@@ -115,11 +116,12 @@ public final class EarbudsWidget extends AppWidgetProvider {
         return v;
     }
     static void refresh(Context c){
-        RemoteViews expanded=view(c,false,false);JSONObject s=state(c);
+        JSONObject s=state(c);
         AppWidgetManager widgets=AppWidgetManager.getInstance(c);
         for(int widgetId:widgets.getAppWidgetIds(new ComponentName(c,EarbudsWidget.class)))updateWidget(c,widgets,widgetId,widgets.getAppWidgetOptions(widgetId));
         NotificationManager nm=c.getSystemService(NotificationManager.class);
         if(!connected(s)||!c.getSharedPreferences("native_earbuds",0).getBoolean("notification",false)){nm.cancel(ID);return;}
+        RemoteViews expanded=view(c,false,false);
         nm.createNotificationChannel(new NotificationChannel("native_earbuds","耳机控制",NotificationManager.IMPORTANCE_LOW));
         Intent expand = new Intent(c, EarbudsWidget.class).setAction(ACTION_EXPAND);
         try{nm.notify(ID,new Notification.Builder(c,"native_earbuds").setSmallIcon(android.R.drawable.ic_lock_silent_mode_off).setContentTitle(s.optString("name","AirPods")).setOnlyAlertOnce(true).setOngoing(true)

@@ -12,7 +12,8 @@ public final class WatchRelayProvider extends ContentProvider {
   }
   if("call_control".equals(method)){
    Bundle result=new Bundle();
-   result.putBoolean("ok",CompanionCallProvider.control(c,extras!=null&&extras.getBoolean("answer")));
+   result.putBoolean("ok", extras != null && extras.containsKey("answer")
+           && CompanionCallService.dispatchControl(c, extras.getBoolean("answer"), extras.getString("call_id")));
    return result;
   }
   if("ensureVoiceListener".equals(method)){
